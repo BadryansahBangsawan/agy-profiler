@@ -1,0 +1,49 @@
+{
+  "name": "agy-profiler",
+  "version": "0.2.0",
+  "description": "Multi-account profile manager and quota viewer for the Antigravity (agy) CLI",
+  "author": "Badryansah Bangsawan",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BadryansahBangsawan/agy-profiler.git"
+  },
+  "homepage": "https://github.com/BadryansahBangsawan/agy-profiler#readme",
+  "bugs": {
+    "url": "https://github.com/BadryansahBangsawan/agy-profiler/issues"
+  },
+  "type": "module",
+  "bin": {
+    "agyp": "dist/index.js"
+  },
+  "engines": {
+    "node": ">=20.12.0"
+  },
+  "license": "MIT",
+  "keywords": [
+    "antigravity",
+    "agy",
+    "profile-manager",
+    "cli",
+    "multi-account",
+    "quota"
+  ],
+  "files": [
+    "dist",
+    "README.md",
+    "ARCHITECTURE.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "clean": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\"",
+    "build": "npm run clean && tsc",
+    "dev": "npm run build && node dist/index.js",
+    "prepare": "npm run build",
+    "test": "vitest run --test-timeout 30000",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "typescript": "^5.7.3",
+    "vitest": "^4.1.10"
+  }
+}
