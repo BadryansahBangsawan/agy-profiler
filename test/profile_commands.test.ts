@@ -131,6 +131,43 @@ describe('saved account commands', () => {
     expect(usage.mock.calls.map(([profile]) => profile.email)).not.toContain(emails[1]);
   });
 
+  it('keeps an exhausted grouped account rather than leaving its group', async () => {
+    vault.saveIndex({
+      version: 1,
+      profiles: [
+        { email: emails[0]!, addedAt: '', fingerprint: vault.fingerprint(emails[0]!), label: 'PRO-1' },
+        { email: emails[1]!, addedAt: '', fingerprint: vault.fingerprint(emails[1]!), label: 'TRIAL-1' },
+      ],
+    });
+    agy.writeLive(blob(emails[0]!));
+
+    const usage = vi.spyOn(vault, 'snapshotFor').mockImplementation(async ({ email }) =>
+      quota(email, email === emails[0] ? 0 : 1),
+    );
+
+    await main(['use', 'best', '--refresh']);
+
+    expect(vault.activeEmail(vault.loadIndex())).toBe(emails[0]);
+    expect(usage.mock.calls.map(([profile]) => profile.email)).not.toContain(emails[1]);
+  });
+
+  it('refuses to disable the last account in a group instead of crossing groups', async () => {
+    vault.saveIndex({
+      version: 1,
+      profiles: [
+        { email: emails[0]!, addedAt: '', fingerprint: vault.fingerprint(emails[0]!), label: 'PRO-1' },
+        { email: emails[1]!, addedAt: '', fingerprint: vault.fingerprint(emails[1]!), label: 'TRIAL-1' },
+      ],
+    });
+    agy.writeLive(blob(emails[0]!));
+    vi.spyOn(vault, 'snapshotFor').mockImplementation(async ({ email }) => quota(email, 0.5));
+
+    await expect(main(['disable', '1'])).rejects.toThrow(/group PRO/);
+    expect(vault.resolve(vault.loadIndex(), '1').disabled).toBeFalsy();
+    expect(vault.activeEmail(vault.loadIndex())).toBe(emails[0]);
+    expect(agy.readLiveRaw()).toBe(blob(emails[0]!));
+  });
+
   it('adopts an unknown live credential with a supplied email and no fetch', async () => {
     agy.writeLive(blob('new@example.com'));
     const fetch = vi.fn();
