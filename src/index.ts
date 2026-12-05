@@ -14,9 +14,10 @@ import * as agy from './agy.js';
 import { UserError, parseArgs } from './args.js';
 import { guestBrowserEnv } from './browser.js';
 import { describeDiff, loadCatalog, parseAgyModels, removeCatalog, trackCatalog } from './catalog.js';
+import { configPath, loadConfig, parseMinRemaining, saveConfig } from './config.js';
 import { COMMAND_HELP, HELP } from './help.js';
 import * as keyring from './keyring.js';
-import { bold, cyan, dim, green, red, renderSnapshot, spinner, yellow } from './render.js';
+import { bold, cyan, dim, green, humanDuration, red, renderSnapshot, spinner, yellow } from './render.js';
 import { cmdSpinner } from './spinner.js';
 import { cachedSnapshot, cmdStats, findHealthiestProfile, printActiveProfile, recordUsageSnapshot, removeUsageSnapshot, type HealthiestProfileResult } from './stats.js';
 import { ALL_COMMAND_NAMES, COMMAND_ALIASES, findBestMatch, formatSuggestion } from './suggest.js';
@@ -459,6 +460,29 @@ function labelGroup(label?: string): string | null {
   return match ? match[1]!.toUpperCase() : null;
 }
 
+/** Raised when every candidate in the active label group is at or below the reserve. */
+class NoUsableProfileError extends UserError {
+  constructor(
+    readonly group: string | null,
+    readonly minRemaining: number,
+    readonly snapshots: Snapshot[],
+  ) {
+    super(noUsableMessage(group, minRemaining, snapshots));
+  }
+}
+
+function noUsableMessage(group: string | null, minRemaining: number, snapshots: Snapshot[]): string {
+  const scope = group ? `${group} ` : '';
+  let earliest: { email: string; ms: number } | undefined;
+  for (const snapshot of snapshots) {
+    const reset = usageScore(snapshot)?.resetMs;
+    if (reset === undefined) continue;
+    if (!earliest || reset < earliest.ms) earliest = { email: snapshot.email, ms: reset };
+  }
+  const reset = earliest ? `; earliest reset ${earliest.email} in ${humanDuration(earliest.ms)}` : '';
+  return `no ${scope}account above ${minRemaining}% remaining${reset}`;
+}
+
 async function resolveHealthiestProfile(
   index: VaultIndex,
   opts: SelectionOptions,
@@ -476,6 +500,8 @@ async function resolveHealthiestProfile(
   const group = labelGroup(liveProfile?.label);
   const pool = group ? enabled.filter((profile) => labelGroup(profile.label) === group) : enabled;
   if (!pool.length) throw new UserError(`no enabled profiles in group ${group}. Run \`agyp enable <target>\` first.`);
+  const { minRemaining } = loadConfig();
+  const minFraction = minRemaining / 100;
   const snapshots: Snapshot[] = [];
   const seen = new Set<string>();
   const add = (snapshot: Snapshot) => {
@@ -494,8 +520,8 @@ async function resolveHealthiestProfile(
       });
       add(snapshot);
 
-      // Sticky: keep the current account while its lowest bucket has capacity.
-      if (opts.sticky && (usageScore(snapshot)?.fraction ?? 0) > 0) {
+      // Sticky: keep the current account while its lowest bucket stays above the reserve.
+      if (opts.sticky && (usageScore(snapshot)?.fraction ?? 0) > minFraction) {
         const healthiest = findHealthiestProfile(snapshots, active, true);
         if (healthiest) return { profile: activeProfile, healthiest };
       }
@@ -527,7 +553,9 @@ async function resolveHealthiestProfile(
     throw new UserError('could not restore the previous live credential; backup kept in `_switch`. Run `agyp doctor` or try again.');
   }
 
-  const healthiest = findHealthiestProfile(snapshots, active, opts.sticky);
+  const usable = snapshots.filter((snapshot) => (usageScore(snapshot)?.fraction ?? 0) > minFraction);
+  if (!usable.length) throw new NoUsableProfileError(group, minRemaining, snapshots);
+  const healthiest = findHealthiestProfile(usable, active, opts.sticky);
   if (!healthiest) throw new UserError('no healthy profile found');
   return { profile: savedProfile(index, healthiest.email), healthiest };
 }
@@ -558,7 +586,17 @@ async function cmdAutoUse(force: boolean, refresh: boolean): Promise<void> {
   }
   requireKnownLive(index);
 
-  const { profile, healthiest } = await resolveHealthiestProfile(index, { force, sticky: true, refresh });
+  let selected: { profile: ProfileMeta; healthiest: HealthiestProfileResult };
+  try {
+    selected = await resolveHealthiestProfile(index, { force, sticky: true, refresh });
+  } catch (err) {
+    if (err instanceof NoUsableProfileError) {
+      console.log(err.message);
+      return;
+    }
+    throw err;
+  }
+  const { profile, healthiest } = selected;
   const latest = loadIndex();
   requireIdle(force);
   saveIndex(install(latest, savedProfile(latest, profile.email)));
@@ -641,7 +679,14 @@ async function cmdAutoRun(
 
   requireKnownLive(index);
   requireIdle(force);
-  const { profile, healthiest } = await resolveHealthiestProfile(index, { force, sticky: true, refresh });
+  let selected: { profile: ProfileMeta; healthiest: HealthiestProfileResult };
+  try {
+    selected = await resolveHealthiestProfile(index, { force, sticky: true, refresh });
+  } catch (err) {
+    if (err instanceof NoUsableProfileError) throw new UserError(`${err.message}; agy not launched`);
+    throw err;
+  }
+  const { profile, healthiest } = selected;
   const latest = loadIndex();
   requireIdle(force);
   index = install(latest, savedProfile(latest, profile.email));
@@ -912,6 +957,18 @@ export function cmdLabel(target: string, newLabel: string | undefined, clear: bo
   }
 }
 
+function cmdMin(value?: string): void {
+  if (value === undefined) {
+    const { minRemaining } = loadConfig();
+    console.log(`min remaining: ${minRemaining}%`);
+    console.log(dim(`  config: ${configPath()}`));
+    return;
+  }
+  const minRemaining = parseMinRemaining(value);
+  saveConfig({ ...loadConfig(), minRemaining });
+  console.log(`min remaining set to ${minRemaining}%`);
+}
+
 function cmdDoctor(): void {
   const stop = spinner('running health checks');
   stop();
@@ -940,6 +997,9 @@ function cmdDoctor(): void {
   } catch (err) {
     line(false, err instanceof Error ? err.message : String(err));
   }
+
+  const { minRemaining } = loadConfig();
+  line(true, `min remaining: ${minRemaining}% at ${configPath()}`);
 
   const isRunning = agy.agyRunning();
   line(!isRunning, isRunning ? 'agy is running: switching is blocked' : 'agy is not running');
@@ -1034,6 +1094,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     case 'label':
       if (!target) throw new UserError('label: which profile? `agyp list` to see them');
       return cmdLabel(target, positional[1], flags.has('clear'));
+    case 'min':
+      return cmdMin(target);
     case 'remove':
       if (!target) throw new UserError('remove: which profile?');
       return cmdRemove(target);

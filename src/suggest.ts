@@ -84,6 +84,7 @@ export const ALL_COMMAND_NAMES: string[] = [
   'update', 'upgrade', 'sync-models',
   'status', 'info', 'st', 'whoami', 'current',
   'label', 'rename', 'tag', 'alias', 'name',
+  'min',
   'remove', 'rm', 'delete', 'del', 'unlink', 'purge',
   'doctor', 'check', 'health', 'diag', 'diagnose',
   'stats', 'statistics', 'metrics', 'plan', 'plans',

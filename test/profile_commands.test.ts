@@ -47,8 +47,10 @@ describe('saved account commands', () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  it('switches an active account to a zero-quota alternative and still fetches disabled usage', async () => {
-    const usage = vi.spyOn(vault, 'snapshotFor').mockImplementation(async ({ email }) => quota(email));
+  it('switches an active account to a usable alternative and still fetches disabled usage', async () => {
+    const usage = vi.spyOn(vault, 'snapshotFor').mockImplementation(async ({ email }) =>
+      quota(email, email === emails[1] ? 0.5 : 0),
+    );
 
     await main(['disable', '3']);
     await main(['disable', '1']);
@@ -165,6 +167,81 @@ describe('saved account commands', () => {
     await expect(main(['disable', '1'])).rejects.toThrow(/group PRO/);
     expect(vault.resolve(vault.loadIndex(), '1').disabled).toBeFalsy();
     expect(vault.activeEmail(vault.loadIndex())).toBe(emails[0]);
+    expect(agy.readLiveRaw()).toBe(blob(emails[0]!));
+  });
+
+  it('stores a global auto-switch reserve', async () => {
+    const printed = () => vi.mocked(console.log).mock.calls.map(([line]) => String(line)).join('\n');
+
+    await main(['min']);
+    expect(printed()).toContain('min remaining: 5%');
+
+    await main(['min', '12.5%']);
+    expect(vi.mocked(console.log).mock.lastCall![0]).toContain('12.5%');
+
+    await main(['min']);
+    expect(printed()).toContain('min remaining: 12.5%');
+
+    await expect(main(['min', '150'])).rejects.toThrow(/between 0 and 100/);
+  });
+
+  it('stays put when no account in the group is above the reserve', async () => {
+    vault.saveIndex({
+      version: 1,
+      profiles: [
+        { email: emails[0]!, addedAt: '', fingerprint: vault.fingerprint(emails[0]!), label: 'TRIAL-1' },
+        { email: emails[1]!, addedAt: '', fingerprint: vault.fingerprint(emails[1]!), label: 'TRIAL-2' },
+        { email: emails[2]!, addedAt: '', fingerprint: vault.fingerprint(emails[2]!), label: 'PRO-1' },
+      ],
+    });
+    agy.writeLive(blob(emails[0]!));
+
+    const usage = vi.spyOn(vault, 'snapshotFor').mockImplementation(async ({ email }) =>
+      quota(email, email === emails[0] ? 0.02 : email === emails[1] ? 0.05 : 1),
+    );
+
+    await main(['use', 'best', '--refresh']);
+
+    expect(vault.activeEmail(vault.loadIndex())).toBe(emails[0]);
+    expect(agy.readLiveRaw()).toBe(blob(emails[0]!));
+    expect(usage.mock.calls.map(([profile]) => profile.email)).not.toContain(emails[2]);
+    expect(vi.mocked(console.log).mock.lastCall![0]).toContain('no TRIAL account above 5% remaining');
+  });
+
+  it('respects a configured higher reserve', async () => {
+    vault.saveIndex({
+      version: 1,
+      profiles: [
+        { email: emails[0]!, addedAt: '', fingerprint: vault.fingerprint(emails[0]!), label: 'TRIAL-1' },
+        { email: emails[1]!, addedAt: '', fingerprint: vault.fingerprint(emails[1]!), label: 'TRIAL-2' },
+      ],
+    });
+    agy.writeLive(blob(emails[0]!));
+    vi.spyOn(vault, 'snapshotFor').mockImplementation(async ({ email }) =>
+      quota(email, email === emails[0] ? 0.4 : 0.6),
+    );
+
+    await main(['min', '50']);
+    await main(['use', 'best', '--refresh']);
+
+    expect(vault.activeEmail(vault.loadIndex())).toBe(emails[1]);
+  });
+
+  it('does not launch agy when no account is above the reserve', async () => {
+    vault.saveIndex({
+      version: 1,
+      profiles: [
+        { email: emails[0]!, addedAt: '', fingerprint: vault.fingerprint(emails[0]!), label: 'TRIAL-1' },
+        { email: emails[1]!, addedAt: '', fingerprint: vault.fingerprint(emails[1]!), label: 'TRIAL-2' },
+      ],
+    });
+    agy.writeLive(blob(emails[0]!));
+    vi.spyOn(vault, 'snapshotFor').mockImplementation(async ({ email }) => quota(email, 0.01));
+    const launch = vi.spyOn(agy, 'launchAgy').mockReturnValue(0);
+
+    await expect(main(['run', 'best', '--refresh'])).rejects.toThrow(/agy not launched/);
+
+    expect(launch).not.toHaveBeenCalled();
     expect(agy.readLiveRaw()).toBe(blob(emails[0]!));
   });
 

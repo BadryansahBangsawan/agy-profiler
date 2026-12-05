@@ -37,6 +37,7 @@ ${bold('COMMANDS')}
   update [--check]                Update agy CLI and check model lineup (aliases: upgrade, sync-models)
   status                          Show active profile and sync status (aliases: info, st, whoami)
   label <target> [name]           Set, update, or clear profile label (aliases: rename, tag, alias)
+  min [percent]                   Show or set the auto-switch reserve (default 5%)
   remove <target>                 Delete a profile (aliases: rm, delete, del, unlink)
   doctor                          Check system health and diagnostics (aliases: check, health)
   stats                           Cached quota statistics across profiles (aliases: plan, statistics, metrics)
@@ -79,8 +80,9 @@ export const COMMAND_HELP: Record<string, string> = {
   Keeps the account saved and excluded from selection. Usage can still check it
   from a cached snapshot or when named explicitly.
   When disabling the active account, switches to the best remaining enabled account
-  in the same label group (any profile when the label has no numeric suffix),
-  including one with zero quota. The switch must succeed for the change to take effect.`,
+  in the same label group (any profile when the label has no numeric suffix) that is
+  above the auto-switch reserve. If none qualifies, the disable is refused and the
+  account stays enabled. The switch must succeed for the change to take effect.`,
   enable: `agyp enable <target>
   Makes the saved account available to use, run, best, and stats again.`,
   refresh: `agyp refresh [target] [--force]
@@ -177,11 +179,14 @@ ${bold('USAGE')}
 
 ${bold('DESCRIPTION')}
   Reads the active profile first through 'agy usage'. While its lowest live
-  bucket still has capacity, it stays there. It only checks and switches to another
-  enabled profile when the active one is exhausted. Selection stays inside the
+  bucket stays above the global reserve (default 5%, see 'agyp min'), it stays there.
+  It only checks and switches to another enabled profile when the active one falls
+  to the reserve or below. Selection stays inside the
   active profile's label group: a label like 'TRIAL-1' or 'PRO-4' groups accounts by
   the text before the final number, so an exhausted TRIAL account never switches to
   a PRO account. Labels without a numeric suffix select from every profile.
+  If no profile in that group is above the reserve, it stays on the active account
+  and exits without switching.
   The active account's cache is valid for one minute; other accounts use five minutes.
   --refresh forces a live check.
 `,
@@ -197,9 +202,11 @@ ${bold('USAGE')}
   agyp run --auto [--refresh] [--force] [-d] [--default-browser] [-- <agy args>]
 
 ${bold('DESCRIPTION')}
-  Keeps the active profile while it still has capacity, otherwise checks the
-  remaining enabled profiles in the same label group and installs the one with the
-  most capacity. A label like 'TRIAL-1' or 'PRO-4' groups accounts by the text
+  Keeps the active profile while its lowest bucket stays above the global reserve
+  (default 5%, see 'agyp min'), otherwise checks the remaining enabled profiles in
+  the same label group and installs the one with the most capacity above the reserve.
+  If none is above the reserve, it prints the earliest reset and exits without
+  launching agy. A label like 'TRIAL-1' or 'PRO-4' groups accounts by the text
   before the final number, so TRIAL accounts never switch to PRO accounts. Labels
   without a numeric suffix select from every profile. Then immediately launches
   the agy CLI attached to your terminal.
@@ -275,6 +282,24 @@ ${bold('USAGE')}
 
 ${bold('DESCRIPTION')}
   Deletes a profile from the vault index and removes its credentials from the system keyring.
+`,
+
+  min: `${bold('agyp min')} - Show or set the auto-switch reserve
+
+${bold('USAGE')}
+  agyp min
+  agyp min 5
+  agyp min 10%
+
+${bold('DESCRIPTION')}
+  A profile is usable for auto-switch only while its lowest live quota bucket
+  (weekly or five hour) stays above this percentage. The active account is kept
+  while it is above the reserve; otherwise agyp switches to the best candidate in
+  the same label group that is also above it. If no candidate qualifies, auto-switch
+  stays put and autorun exits without launching agy.
+
+  The default is 5%. Use 0 to keep the old behavior of using an account until it
+  is fully exhausted. The value is stored in ~/.agy-profiler/config.json.
 `,
 
   doctor: `${bold('agyp doctor')} - Check system health and backend diagnostics
