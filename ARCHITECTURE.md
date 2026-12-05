@@ -200,6 +200,12 @@ Antigravity adds, renames, and retires models over time. The design guarantees r
 - **Usage tracking**: `agyp usage --json` and `agyp stats --json` provide programmatic access for external metrics collection or scheduled logging.
 - **Automation**: `list`, `status`, `usage`, and `stats` all support the `--json` flag for integration into custom scripts.
 
+## Distribution
+
+`npm run build:macos` uses Bun's `--compile` to emit two standalone Mach-O binaries: `dist/macos/agyp-darwin-arm64` and `dist/macos/agyp-darwin-x64`. Each is ad-hoc signed (`codesign --sign -`) and accompanied by a SHA-256 file. The binaries embed Bun's runtime; they still spawn the system `agy` binary and call the macOS `security` command for Keychain access.
+
+The `macOS binaries` GitHub workflow runs the same script on `macos-14`, uploads the artifacts, and attaches them to `v*` releases. It is packaging only: normal `npm` installs still run the compiled `dist/index.js` under Node.js.
+
 ## Testing Strategy
 
 The test suite (`npm test`) validates core business logic: argument parsing, target resolution, fingerprint generation, credential blob parsing, official `agy usage` JSON parsing, quota scoring/ranking, sticky selection, cache behavior, temporary switch restore, and output formatting. Keyring operations use a file fallback in tests; no Google network call is made.

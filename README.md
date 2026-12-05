@@ -64,9 +64,25 @@ On headless Linux environments, containers, or SSH sessions without D-Bus Secret
 
 ### macOS Keychain
 
-macOS uses the built-in Keychain through the `security` command; no extra package is needed. `agyp` reads and writes the same generic-password entry as `agy` (`-s gemini -a antigravity`) and stores saved profiles under service `agy-profiler`.
+macOS uses the built-in Keychain through the `security` command; no extra package is needed. `agyp` reads and writes the same generic-password entry as `agy` (`-s gemini -a antigravity`) and stores saved profiles under service `agy-profiler`. Chrome guest mode resolves `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome` and shims `open`; if Chrome is missing, sign-in falls back to the default browser.
 
-There is no separate macOS installer or binary: the same `npm` package runs on macOS with Node.js 20.12 or newer. Chrome guest mode resolves `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome` and shims `open`; if Chrome is missing, sign-in falls back to the default browser.
+### macOS standalone binaries
+
+Release builds publish standalone CLI binaries for both Mac architectures:
+
+- Apple Silicon: `agyp-darwin-arm64`
+- Intel: `agyp-darwin-x64`
+
+Download them from [Releases](https://github.com/BadryansahBangsawan/agy-profiler/releases/latest), verify the `.sha256`, then `chmod +x` and put the binary on your `PATH`. These binaries bundle their own runtime and do not need Node.js.
+
+They are ad-hoc signed, not notarized. If Gatekeeper blocks one after you have verified its checksum:
+
+```bash
+shasum -a 256 -c agyp-darwin-arm64.sha256
+xattr -d com.apple.quarantine ./agyp-darwin-arm64
+```
+
+The npm package remains the source install and works on macOS, Linux, and Windows. Contributors can build the macOS binaries with `npm run build:macos` (requires Bun).
 
 ## Quick Start
 

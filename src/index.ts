@@ -950,8 +950,12 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   const primaryCommand = COMMAND_ALIASES[command] ?? command;
 
   if (flags.has('version') || command === '-v' || command === 'version') {
-    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
-    console.log(`agyp ${pkg.version}`);
+    let version = process.env.AGYP_VERSION;
+    if (!version) {
+      const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
+      version = pkg.version;
+    }
+    console.log(`agyp ${version}`);
     return;
   }
 
@@ -1036,7 +1040,10 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   }
 }
 
-if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) main().catch((err: unknown) => {
+if (
+  process.env.AGYP_BUNDLED === '1' ||
+  (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url)
+) main().catch((err: unknown) => {
   const message = err instanceof Error ? err.message : String(err);
   console.error(`${red('error')} ${message}`);
   if (process.env.DEBUG && err instanceof Error && err.stack) {

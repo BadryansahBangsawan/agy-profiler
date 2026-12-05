@@ -10,6 +10,7 @@ Thank you for considering contributing to `agyp`.
 - The Antigravity (`agy`) CLI installed and on your system `PATH`
 - On Linux (GUI): `libsecret-tools` or `libsecret` installed
 - On macOS: built-in Keychain (`security`), no extra package needed
+- Optional, for standalone macOS binaries: Bun 1.4 or newer
 
 ### Getting Started
 
@@ -29,6 +30,11 @@ Thank you for considering contributing to `agyp`.
    npm run build
    npm test
    npm run typecheck
+   ```
+
+4. Build standalone macOS binaries (optional, requires Bun):
+   ```bash
+   npm run build:macos
    ```
 
 ## Development Guidelines
