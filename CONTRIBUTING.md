@@ -27,10 +27,12 @@ Thank you for considering contributing to `agyp`.
 
 3. Build and test:
    ```bash
-   npm run build
-   npm test
    npm run typecheck
+   npm test
+   npm run build
+   npm run test:integration
    ```
+   The integration check runs the built CLI and, on macOS, a compiled binary for the host architecture. Run it after `npm run build` or `npm run build:macos`.
 
 4. Build standalone macOS binaries (optional, requires Bun):
    ```bash
@@ -41,6 +43,6 @@ Thank you for considering contributing to `agyp`.
 
 - **Zero runtime dependencies**: `agyp` relies strictly on Node.js built-in modules (`node:child_process`, `node:fs`, `node:crypto`, `node:os`, `node:path`). Do not add external runtime dependencies to `dependencies`.
 - **Strict TypeScript**: Keep strict TypeScript typing enabled without `any`.
-- **Unit testing**: All new commands, options, and logic must have accompanying unit tests in `test/`. Run `npm test` to verify before submitting PRs.
+- **Testing**: All new commands, options, and logic must have accompanying unit tests in `test/`. User-visible entrypoint changes must keep `test/cli.integration.test.ts` passing via `npm run test:integration` after a build. CI runs typecheck, the unit suite, the build, and the built-CLI check on Linux; the macOS release workflow runs both binaries through `--version` and `doctor` on `macos-15`.
 - **Cross-platform compatibility**: Ensure changes do not break on Windows or Linux.
 - **Docs**: Update `README.md` for user-facing behavior, `ARCHITECTURE.md` for internals, and `SECURITY.md` for reporting or keyring changes.

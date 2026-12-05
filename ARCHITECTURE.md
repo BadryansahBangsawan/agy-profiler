@@ -174,7 +174,8 @@ The quota path does not send an OAuth token to Google, call `oauth2.googleapis.c
 `usage.ts` maps that into `QuotaGroup[]`/`QuotaBucket[]` for rendering and ranking:
 
 - **Omitted fraction**: proto3 JSON drops zero values, so a bucket with a future `reset_time` and no `remaining_fraction` is zero. A past or missing reset has no countdown.
-- **No per-model data**: the official command prints groups and buckets only. `agyp` therefore scores an account by its lowest live bucket across all groups (the binding constraint). If the active account's score is above zero, `auto`/`best` stays on it; it switches only when the active account is exhausted.
+- **No per-model data**: the official command prints groups and buckets only. `agyp` therefore scores an account by its lowest live bucket across all groups (the binding constraint). The active account is kept while that score stays above the global reserve (`agyp min`, 5% default); it switches only when the score falls to the reserve or below.
+- **Group scope and trigger**: candidates are restricted to enabled profiles in the active profile's label group. A label ending in `-<number>` groups by the prefix (`TRIAL-1` → `TRIAL`); a label without that suffix selects from every profile. Selection runs only when `best`/`auto` is invoked (or when the active profile is disabled) — there is no background monitor — and a running `agy` blocks the switch. If no candidate is above the reserve, `auto`/`use best` stays put and `best` exits without launching.
 - **Cache**: the active profile uses a one-minute cache; other profiles use a five-minute cached snapshot. `--refresh` bypasses the cache, `--all` checks every profile live.
 - **Temporary installs**: `agy usage` reads the single live credential, so checking an inactive profile installs its secret, runs the command, saves any rotated token back to that profile, and restores the previous live credential. The previous credential is also stored as keyring account `agy-profiler:_switch`; if the process is killed mid-check, the next command restores it before doing anything else.
 - **Process gating**: a live check requires `agy` to be idle (or `--force`), because `agy usage` itself can refresh and rewrite the keyring entry.
@@ -204,8 +205,10 @@ Antigravity adds, renames, and retires models over time. The design guarantees r
 
 `npm run build:macos` uses Bun's `--compile` to emit two standalone Mach-O binaries: `dist/macos/agyp-darwin-arm64` and `dist/macos/agyp-darwin-x64`. Each is ad-hoc signed (`codesign --sign -`) and accompanied by a SHA-256 file. The binaries embed Bun's runtime; they still spawn the system `agy` binary and call the macOS `security` command for Keychain access.
 
-The `macOS binaries` GitHub workflow runs the same script on `macos-14`, uploads the artifacts, and attaches them to `v*` releases. It is packaging only: normal `npm` installs still run the compiled `dist/index.js` under Node.js.
+The `macOS binaries` GitHub workflow runs the same script on `macos-15`, runs `npm run test:integration` against both compiled binaries, uploads the artifacts, and attaches them to `v*` releases. It is packaging only: normal `npm` installs still run the compiled `dist/index.js` under Node.js.
 
 ## Testing Strategy
 
 The test suite (`npm test`) validates core business logic: argument parsing, target resolution, fingerprint generation, credential blob parsing, official `agy usage` JSON parsing, quota scoring/ranking, sticky selection, cache behavior, temporary switch restore, and output formatting. Keyring operations use a file fallback in tests; no Google network call is made.
+
+`npm run test:integration` runs `test/cli.integration.test.ts` after a build. It executes the built `dist/index.js` and, on macOS, the compiled binary for the host architecture with an isolated `HOME`; each must print the package version and complete `doctor`. Linux CI runs this after `npm run build`, and the macOS release workflow runs it after `npm run build:macos`.

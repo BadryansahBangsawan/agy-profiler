@@ -23,7 +23,7 @@ alex.personal@gmail.com
 
 - **Instant Switching**: Switch active credentials in the OS keyring without modifying local configuration files or directories.
 - **Official Quota Inspection**: Read quota with `agy usage --json`; no Antigravity OAuth token is sent to Google by `agyp`. The active profile uses a one-minute cache, other profiles use five minutes, and `--all` checks every profile by temporarily installing it.
-- **Sticky Auto-Switch**: `agyp best`/`auto` keeps the active account while its lowest quota bucket stays above the global reserve (`agyp min`, 5% by default). It only checks and switches to another account when the active one falls to the reserve or below, and stays inside the active profile's label group: `TRIAL-1` only moves to other `TRIAL-*` accounts, `PRO-1` only to other `PRO-*` accounts. Labels without a trailing number select from every profile. When no profile in the group is above the reserve, `auto`/`use best` stays put and `best` exits without launching `agy`.
+- **Sticky Auto-Switch**: `agyp best`/`auto` keeps the active account while its lowest quota bucket across all groups stays above the global reserve (`agyp min`, 5% by default). It only checks and switches to another account when the active one falls to the reserve or below, and stays inside the active profile's label group: `TRIAL-1` only moves to other `TRIAL-*` accounts, `PRO-1` only to other `PRO-*` accounts. Labels without a trailing number select from every profile. When no profile in the group is above the reserve, `auto`/`use best` stays put and `best` exits without launching `agy`.
 - **Isolated Authentication**: Launch new logins in dedicated Chrome guest windows to prevent session collision with your system browser.
 - **Credential Integrity**: Fingerprints match credentials to profiles without calling Google identity services; refreshed tokens are written back on session exit.
 - **Process Safety**: Prevent accidental credential collisions while `agy` is running.
@@ -129,9 +129,22 @@ Run `agyp adopt` initially to capture your existing session without having to si
 
 ## Auto-switch reserve
 
-`agyp min` sets one global reserve, 5% by default. A profile is usable only while its lowest live bucket (five-hour or weekly, whichever is lower) stays above that reserve. Auto-switch keeps the active account while it is above the reserve; otherwise it switches to the best account in the same label group that is also above it.
+`agyp min` sets one global reserve, 5% by default. An account's score is its **lowest live bucket across every quota group** (five-hour and weekly, Gemini and Claude/GPT). A single bucket at or below the reserve makes the account unusable for automatic switching, even if another group still has capacity.
 
-When no profile in the group qualifies, `agyp auto` and `agyp use best` keep the current credential and exit without switching. `agyp best`/`autorun` print the earliest reset and exit without launching `agy`, so the last few percent are never spent automatically. Explicit `agyp use <target>` still switches to any saved account regardless of its quota.
+Auto-switch keeps the active account while its score stays above the reserve. Otherwise it checks the other enabled profiles **in the same label group** and switches to the one with the highest score that is also above the reserve. Labels ending in `-<number>` form a group (`TRIAL-1` → `TRIAL`, `PRO-4` → `PRO`); a label without that suffix selects from every profile.
+
+Auto-switch is evaluated only when you run `agyp best`, `agyp autorun`, `agyp auto`, or `agyp use best`. It is not a background monitor and does not switch during a running `agy` session: `agy` must be closed first (or `--force` used, with the caveat below). The active account uses a one-minute cache and other accounts five minutes; `--refresh` forces a live check.
+
+When no profile in the group qualifies, `agyp auto` and `agyp use best` keep the current credential and exit without switching. `agyp best`/`autorun` print the earliest reset and exit without launching `agy`, so the last reserve is never spent automatically. Explicit `agyp use <target>` still switches to any saved account regardless of group or quota.
+
+### When the quota runs out
+
+1. Check the active account and the recommendation: `agyp status` and `agyp stats`.
+2. Close every `agy` process, including panes in a terminal multiplexer. `agyp doctor` must report `agy is not running`.
+3. Refresh the active account's cached quota, then switch: `agyp usage` (active live, others cached), followed by `agyp use best`.
+4. Reopen `agy`, or run `agyp best` if you are not managing the session yourself. `agyp use best` only swaps the stored credential; `agyp best` re-checks and launches `agy`.
+5. If the group is exhausted, choose another group manually with `agyp use <label>` (for example `agyp use PRO-1`); automatic switching never crosses groups.
+6. If every account is at or below the reserve, wait for the earliest reset shown by `agyp stats`. `agyp use <label>` still works if you deliberately want to spend the remainder.
 
 ## Command Workflows: `use` vs `run`
 
@@ -205,7 +218,7 @@ Because an active `agy` session periodically rewrites its keyring entry upon tok
 
 - The active profile uses a one-minute cache; other profiles use a five-minute cached snapshot. `--refresh` bypasses both. `--all` checks every profile live by installing it temporarily and swapping the previous credential back; the previous token is backed up in the keyring as `_switch` so an interrupted process can recover on the next command.
 - A bucket whose `remaining_fraction` is omitted but has a future `reset_time` is treated as zero (proto3 JSON drops zero values). A past or missing reset has no countdown.
-- Since the official output has no default-model ID, the binding score is the lowest live bucket across every group; `agyp auto`/`best` keeps the active account while that score is above zero and only switches when it is exhausted.
+- Since the official output has no default-model ID, the binding score is the lowest live bucket across every group; `agyp auto`/`best` keeps the active account while that score is above the global reserve and switches only when it falls to the reserve or below.
 
 
 ### Dynamic Model Catalog Tracking
@@ -242,7 +255,7 @@ Safer setups, in order:
 
 1. One Antigravity account plus AI Credit Overages or a Gemini API key for overflow. No switching.
 2. A dedicated Google account for Antigravity, never your primary Gmail.
-3. `agyp auto`/`best` only with sticky switching (the default): check the active account and switch only when it is exhausted. Avoid repeated manual rotation.
+3. `agyp auto`/`best` only with sticky switching (the default): check the active account and switch only when it falls to the reserve. Avoid repeated manual rotation.
 4. Manual sign-in through the official flow if you need a second account.
 
 `agyp` writes the OS keyring entry that `agy` reads; there is no supported multi-account interface in the runtime, so that local swap itself is a gray area. This project is not affiliated with or endorsed by Google.
@@ -258,6 +271,9 @@ npm test
 
 # Build distribution bundle
 npm run build
+
+# Check the built CLI and a compiled macOS binary when present
+npm run test:integration
 ```
 
 For complete technical specifications and internal mechanics, refer to [ARCHITECTURE.md](ARCHITECTURE.md).
