@@ -9,6 +9,7 @@ Thank you for considering contributing to `agyp`.
 - Node.js 20 (>=20.12) or higher
 - The Antigravity (`agy`) CLI installed and on your system `PATH`
 - On Linux (GUI): `libsecret-tools` or `libsecret` installed
+- On macOS: built-in Keychain (`security`), no extra package needed
 
 ### Getting Started
 

@@ -127,7 +127,7 @@ Sign-in initiates a Google OAuth web page. By default, this opens in the system 
 
 Guest mode provides complete session isolation: a guest window shares no cookies with default profiles and leaves no residue upon exit. `--default-browser` bypasses the shim. If Chrome or Chromium is not detected, `agyp` emits a warning and falls back to default browser behavior.
 
-On Linux, browsers are detected via `which` in order: `google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser`. Chromium is fully supported because `--guest` is a standard Chromium flag, and standard Linux package managers place a wrapper on `PATH`.
+On Linux, browsers are detected via `which` in order: `google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser`. Chromium is fully supported because `--guest` is a standard Chromium flag, and standard Linux package managers place a wrapper on `PATH`. On macOS, `agyp` uses `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome` and shims the `open` command; if Chrome is absent, sign-in falls back to the default browser.
 
 Two known edge cases:
 - Non-standard browser install locations fall back to the default browser.

@@ -2,7 +2,7 @@
 
 `agyp` provides multi-account profile management and quota inspection for the Google Antigravity (`agy`) command-line interface. `agy` keeps one active credential at a time; `agyp` stores profiles in the OS keyring, swaps them when you ask, and reads quota through the unmodified `agy usage --json` command. Inactive profiles are installed temporarily for a quota check and restored immediately.
 
-Supported platforms: Windows and Linux (macOS best-effort). Zero external runtime dependencies.
+Supported platforms: Windows, Linux, and macOS. Zero external runtime dependencies.
 
 ```
 $ agyp list
@@ -61,6 +61,12 @@ sudo dnf install libsecret
 ```
 
 On headless Linux environments, containers, or SSH sessions without D-Bus Secret Service, `agyp` falls back to secure file-based storage with `0600` permissions in `~/.agy-profiler/secrets/` and `~/.gemini/antigravity-cli/antigravity-oauth-token`. Run `agyp doctor` to check the active storage backend.
+
+### macOS Keychain
+
+macOS uses the built-in Keychain through the `security` command; no extra package is needed. `agyp` reads and writes the same generic-password entry as `agy` (`-s gemini -a antigravity`) and stores saved profiles under service `agy-profiler`.
+
+There is no separate macOS installer or binary: the same `npm` package runs on macOS with Node.js 20.12 or newer. Chrome guest mode resolves `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome` and shims `open`; if Chrome is missing, sign-in falls back to the default browser.
 
 ## Quick Start
 
