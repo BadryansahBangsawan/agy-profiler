@@ -298,8 +298,9 @@ ${bold('DESCRIPTION')}
   the same label group that is also above it. If no candidate qualifies, auto-switch
   stays put and autorun exits without launching agy.
 
-  The default is 5%. Use 0 to keep the old behavior of using an account until it
-  is fully exhausted. The value is stored in ~/.agy-profiler/config.json.
+  The default is 5%. Use 0 to use accounts until they are fully exhausted; when
+  every account is at 0, auto-switch stops instead of picking one. The value is
+  stored in ~/.agy-profiler/config.json.
 `,
 
   doctor: `${bold('agyp doctor')} - Check system health and backend diagnostics
@@ -321,7 +322,8 @@ ${bold('USAGE')}
 
 ${bold('DESCRIPTION')}
   Displays cached quota statistics across enabled accounts: quota pools, average
-  remaining capacity, exhausted buckets, and the recommended account. Run
+  remaining capacity, exhausted buckets, and the recommended account. The
+  recommendation only considers accounts above the 'agyp min' reserve. Run
   'agyp usage' first to refresh the cache. The official 'agy usage' output
   does not include plan names or prompt-credit totals.
 

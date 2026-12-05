@@ -158,7 +158,7 @@ Recommendation: use `use` to configure your default background profile, and use 
 | `agyp best` / `agyp autorun` | Keep the active profile while it is above the reserve, otherwise switch within its label group and launch `agy`; exit without launching when none qualifies | `auto-run` |
 | `agyp auto` / `agyp use best` | Keep the active profile while it is above the reserve, otherwise switch within its label group | `auto-use` |
 | `agyp usage [target] [--all] [--refresh]` | Read quota through `agy usage`; default active 1m + cached others | `quota`, `credits`, `limits` |
-| `agyp plan` / `agyp stats` | Cached quota statistics and account recommendation | `statistics`, `metrics` |
+| `agyp plan` / `agyp stats` | Cached quota statistics and account recommendation; the recommendation respects the auto-switch reserve | `statistics`, `metrics` |
 | `agyp update [--check]` | Update the `agy` CLI and report model lineup modifications | `upgrade`, `sync-models` |
 | `agyp status [--json]` | Show current authentication state, token expiration, and vault status | `info`, `st`, `whoami` |
 | `agyp label <target> [name]` | Set, update, or clear (`--clear`) a profile's friendly label | `rename`, `tag`, `alias` |
@@ -218,6 +218,7 @@ Model availability and names evolve over time. `agyp` hardcodes no model identif
 | --- | --- |
 | Profile tokens | OS keyring (service `agy-profiler`), or file fallback in `~/.agy-profiler/secrets/` (0600) |
 | Profile metadata | `~/.agy-profiler/profiles.json` (0600; emails, labels, fingerprints) |
+| Auto-switch settings | `~/.agy-profiler/config.json` (0600; `minRemaining` reserve) |
 | Quota usage cache | `~/.agy-profiler/usage_stats.json` (0600; snapshots and per-account fetch times) |
 | Model catalog cache | `~/.agy-profiler/models.json` (0600) |
 | Temporary switch backup | OS keyring account `agy-profiler:_switch`, only while a quota check has another profile installed |

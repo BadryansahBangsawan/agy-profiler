@@ -43,6 +43,26 @@ describe('usage & plan statistics', () => {
     expect(stats.bestProfileForUse?.email).toBe('pro@gmail.com');
   });
 
+  it('excludes accounts at or below the reserve from the recommendation', () => {
+    const snapshot = (email: string, fraction: number) => ({
+      email,
+      models: [],
+      quotaGroups: [{
+        displayName: 'Quota',
+        buckets: [{ bucketId: 'weekly', displayName: 'Weekly', window: 'weekly', remainingFraction: fraction }],
+      }],
+    });
+
+    const stats = calculatePlanStats([
+      snapshot('low@gmail.com', 0.05),
+      snapshot('high@gmail.com', 0.2),
+    ], 5);
+    expect(stats.bestProfileForUse?.email).toBe('high@gmail.com');
+
+    const none = calculatePlanStats([snapshot('low@gmail.com', 0.05)], 5);
+    expect(none.bestProfileForUse).toBeUndefined();
+  });
+
   it('does not count an unmetered bucket as exhausted', () => {
     const stats = calculatePlanStats([
       {

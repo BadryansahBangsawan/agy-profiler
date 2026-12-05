@@ -1,6 +1,6 @@
 {
   "name": "agy-profiler",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Multi-account profile manager and quota viewer for the Antigravity (agy) CLI",
   "author": "Badryansah Bangsawan",
   "repository": {

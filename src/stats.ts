@@ -7,6 +7,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { loadConfig } from './config.js';
 import { usageScore, type ModelQuota, type Snapshot } from './usage.js';
 import { bar, bold, cyan, dim, green, humanDuration, red, yellow } from './render.js';
 import { getSecret, loadIndex, vaultDir } from './vault.js';
@@ -243,7 +244,7 @@ export function findHealthiestProfile(
   return ranked[0] ?? null;
 }
 
-export function calculatePlanStats(snapshots: Snapshot[]): PlanStatistics {
+export function calculatePlanStats(snapshots: Snapshot[], minRemaining?: number): PlanStatistics {
   const plans: Record<string, number> = {};
   let totalAvailableCredits = 0;
   let totalMonthlyCredits = 0;
@@ -277,7 +278,10 @@ export function calculatePlanStats(snapshots: Snapshot[]): PlanStatistics {
     for (const m of snap.models) if (!m.groupName) add(m.label, fracOf(m));
   }
 
-  const best = findHealthiestProfile(snapshots);
+  const eligible = minRemaining === undefined
+    ? snapshots
+    : snapshots.filter((snapshot) => (usageScore(snapshot)?.fraction ?? 0) > minRemaining / 100);
+  const best = findHealthiestProfile(eligible);
 
   return {
     totalProfiles: snapshots.length,
@@ -304,7 +308,7 @@ export function cmdStats(json: boolean, reset: boolean): void {
   const snapshots = Object.values(cache.snapshots).filter((s) => knownEmails.has(s.email));
 
   if (json) {
-    const stats = calculatePlanStats(snapshots);
+    const stats = calculatePlanStats(snapshots, loadConfig().minRemaining);
     console.log(JSON.stringify({ lastUpdated: cache.lastUpdated, stats, cachedSnapshots: snapshots }, null, 2));
     return;
   }
@@ -314,7 +318,7 @@ export function cmdStats(json: boolean, reset: boolean): void {
     return;
   }
 
-  const stats = calculatePlanStats(snapshots);
+  const stats = calculatePlanStats(snapshots, loadConfig().minRemaining);
 
   console.log(bold('agyp usage & plan statistics'));
   console.log(dim(`  based on data for ${snapshots.length} account(s), updated ${cache.lastUpdated.slice(0, 10)}\n`));
