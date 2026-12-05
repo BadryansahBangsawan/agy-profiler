@@ -452,6 +452,13 @@ interface SelectionOptions {
   excludeEmail?: string;
 }
 
+/** Auto-switch group from a label like `TRIAL-1` or `PRO-4`; null means ungrouped. */
+function labelGroup(label?: string): string | null {
+  if (!label) return null;
+  const match = /^(.*)-\d+$/.exec(label.trim());
+  return match ? match[1]!.toUpperCase() : null;
+}
+
 async function resolveHealthiestProfile(
   index: VaultIndex,
   opts: SelectionOptions,
@@ -464,7 +471,11 @@ async function resolveHealthiestProfile(
   if (!enabled.length) throw new UserError('no enabled profiles available. Run `agyp enable <target>` first.');
 
   const active = activeEmail(index);
+  const liveProfile = active ? index.profiles.find((profile) => profile.email === active) : undefined;
   const activeProfile = active ? enabled.find((profile) => profile.email === active) : undefined;
+  const group = labelGroup(liveProfile?.label);
+  const pool = group ? enabled.filter((profile) => labelGroup(profile.label) === group) : enabled;
+  if (!pool.length) throw new UserError(`no enabled profiles in group ${group}. Run \`agyp enable <target>\` first.`);
   const snapshots: Snapshot[] = [];
   const seen = new Set<string>();
   const add = (snapshot: Snapshot) => {
@@ -493,7 +504,7 @@ async function resolveHealthiestProfile(
     }
   }
 
-  for (const profile of enabled) {
+  for (const profile of pool) {
     if (profile.email === activeProfile?.email) continue;
     try {
       add(

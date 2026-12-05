@@ -78,7 +78,8 @@ export const COMMAND_HELP: Record<string, string> = {
   disable: `agyp disable <target> [--force]
   Keeps the account saved and excluded from selection. Usage can still check it
   from a cached snapshot or when named explicitly.
-  When disabling the active account, switches to the best remaining enabled account,
+  When disabling the active account, switches to the best remaining enabled account
+  in the same label group (any profile when the label has no numeric suffix),
   including one with zero quota. The switch must succeed for the change to take effect.`,
   enable: `agyp enable <target>
   Makes the saved account available to use, run, best, and stats again.`,
@@ -177,8 +178,12 @@ ${bold('USAGE')}
 ${bold('DESCRIPTION')}
   Reads the active profile first through 'agy usage'. While its lowest live
   bucket still has capacity, it stays there. It only checks and switches to another
-  enabled profile when the active one is exhausted. The active account's cache is
-  valid for one minute; other accounts use five minutes. --refresh forces a live check.
+  enabled profile when the active one is exhausted. Selection stays inside the
+  active profile's label group: a label like 'TRIAL-1' or 'PRO-4' groups accounts by
+  the text before the final number, so an exhausted TRIAL account never switches to
+  a PRO account. Labels without a numeric suffix select from every profile.
+  The active account's cache is valid for one minute; other accounts use five minutes.
+  --refresh forces a live check.
 `,
 
   autorun: `${bold('agyp autorun')} - Auto-select a usable profile and launch agy
@@ -193,8 +198,11 @@ ${bold('USAGE')}
 
 ${bold('DESCRIPTION')}
   Keeps the active profile while it still has capacity, otherwise checks the
-  remaining enabled profiles and installs the one with the most capacity. Then
-  immediately launches the agy CLI attached to your terminal.
+  remaining enabled profiles in the same label group and installs the one with the
+  most capacity. A label like 'TRIAL-1' or 'PRO-4' groups accounts by the text
+  before the final number, so TRIAL accounts never switch to PRO accounts. Labels
+  without a numeric suffix select from every profile. Then immediately launches
+  the agy CLI attached to your terminal.
 `,
 
   usage: `${bold('agyp usage')} - View quota through the official agy command

@@ -91,6 +91,46 @@ describe('saved account commands', () => {
     expect(vault.activeEmail(vault.loadIndex())).toBe(emails[0]);
   });
 
+  it('auto-switches only inside the active profile label group', async () => {
+    vault.saveIndex({
+      version: 1,
+      profiles: [
+        { email: emails[0]!, addedAt: '', fingerprint: vault.fingerprint(emails[0]!), label: 'TRIAL-1' },
+        { email: emails[1]!, addedAt: '', fingerprint: vault.fingerprint(emails[1]!), label: 'PRO-1' },
+        { email: emails[2]!, addedAt: '', fingerprint: vault.fingerprint(emails[2]!), label: 'TRIAL-2' },
+      ],
+    });
+    agy.writeLive(blob(emails[0]!));
+
+    const usage = vi.spyOn(vault, 'snapshotFor').mockImplementation(async ({ email }) =>
+      quota(email, email === emails[0] ? 0 : email === emails[1] ? 1 : 0.2),
+    );
+
+    await main(['use', 'best', '--refresh']);
+
+    expect(vault.activeEmail(vault.loadIndex())).toBe(emails[2]);
+    expect(usage.mock.calls.map(([profile]) => profile.email)).not.toContain(emails[1]);
+  });
+
+  it('replaces a disabled active profile only from its label group', async () => {
+    vault.saveIndex({
+      version: 1,
+      profiles: [
+        { email: emails[0]!, addedAt: '', fingerprint: vault.fingerprint(emails[0]!), label: 'TRIAL-1' },
+        { email: emails[1]!, addedAt: '', fingerprint: vault.fingerprint(emails[1]!), label: 'PRO-1' },
+        { email: emails[2]!, addedAt: '', fingerprint: vault.fingerprint(emails[2]!), label: 'TRIAL-2' },
+      ],
+    });
+    agy.writeLive(blob(emails[0]!));
+
+    const usage = vi.spyOn(vault, 'snapshotFor').mockImplementation(async ({ email }) => quota(email, 0.5));
+
+    await main(['disable', '1']);
+
+    expect(vault.activeEmail(vault.loadIndex())).toBe(emails[2]);
+    expect(usage.mock.calls.map(([profile]) => profile.email)).not.toContain(emails[1]);
+  });
+
   it('adopts an unknown live credential with a supplied email and no fetch', async () => {
     agy.writeLive(blob('new@example.com'));
     const fetch = vi.fn();

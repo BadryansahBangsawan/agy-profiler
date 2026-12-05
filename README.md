@@ -23,7 +23,7 @@ alex.personal@gmail.com
 
 - **Instant Switching**: Switch active credentials in the OS keyring without modifying local configuration files or directories.
 - **Official Quota Inspection**: Read quota with `agy usage --json`; no Antigravity OAuth token is sent to Google by `agyp`. The active profile uses a one-minute cache, other profiles use five minutes, and `--all` checks every profile by temporarily installing it.
-- **Sticky Auto-Switch**: `agyp best`/`auto` keeps the active account while its lowest quota bucket still has capacity. It only checks and switches to another account when the active one is exhausted.
+- **Sticky Auto-Switch**: `agyp best`/`auto` keeps the active account while its lowest quota bucket still has capacity. It only checks and switches to another account when the active one is exhausted, and stays inside the active profile's label group: `TRIAL-1` only moves to other `TRIAL-*` accounts, `PRO-1` only to other `PRO-*` accounts. Labels without a trailing number select from every profile.
 - **Isolated Authentication**: Launch new logins in dedicated Chrome guest windows to prevent session collision with your system browser.
 - **Credential Integrity**: Fingerprints match credentials to profiles without calling Google identity services; refreshed tokens are written back on session exit.
 - **Process Safety**: Prevent accidental credential collisions while `agy` is running.
