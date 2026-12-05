@@ -40,6 +40,7 @@
     "dev": "npm run build && node dist/index.js",
     "prepare": "npm run build",
     "test": "vitest run --test-timeout 30000",
+    "test:integration": "vitest run test/cli.integration.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

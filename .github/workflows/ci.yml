@@ -37,3 +37,7 @@ jobs:
 
       - name: Build bundle
         run: npm run build
+
+      - name: Verify built CLI
+        if: runner.os == 'Linux'
+        run: npm run test:integration
