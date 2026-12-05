@@ -228,4 +228,4 @@ For complete technical specifications and internal mechanics, refer to [ARCHITEC
 
 ## License
 
-MIT. This project is not affiliated with or endorsed by Google. `agyp` runs the unmodified Antigravity CLI and does not call Google APIs directly.
+MIT. See [LICENSE](LICENSE). This project is not affiliated with or endorsed by Google. `agyp` runs the unmodified Antigravity CLI and does not send Antigravity OAuth tokens to Google.

@@ -36,3 +36,4 @@ Thank you for considering contributing to `agyp`.
 - **Strict TypeScript**: Keep strict TypeScript typing enabled without `any`.
 - **Unit testing**: All new commands, options, and logic must have accompanying unit tests in `test/`. Run `npm test` to verify before submitting PRs.
 - **Cross-platform compatibility**: Ensure changes do not break on Windows or Linux.
+- **Docs**: Update `README.md` for user-facing behavior, `ARCHITECTURE.md` for internals, and `SECURITY.md` for reporting or keyring changes.

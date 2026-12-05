@@ -4,6 +4,8 @@
 
 Because `agyp` manages credentials and interfaces with OS keyrings (Windows Credential Manager, Linux Secret Service, and macOS Keychain), reports of potential vulnerabilities are taken seriously.
 
+`agyp` does not send Antigravity OAuth tokens to Google; quota comes from the official `agy usage --json` command. The highest-risk surfaces are the OS keyring, temporary credential switching, and parsing the official JSON output.
+
 If you discover a security vulnerability, please **do not open a public issue**. Use the "Report a vulnerability" button under the **Security** tab of the repository, or open a minimal issue asking for a private reporting channel without including exploit details.
 
 Please provide:
