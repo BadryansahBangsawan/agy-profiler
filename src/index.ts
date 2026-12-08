@@ -71,7 +71,7 @@ async function syncBack(index: VaultIndex): Promise<VaultIndex> {
 
   warn(
     `agy holds a credential that is not a saved profile (fingerprint ${print.slice(0, 8)}…); left untouched. ` +
-      'Run `agyp adopt --email <address>` to save it.',
+      'Save it: agyp adopt <label> --email <address>',
   );
   return index;
 }
@@ -87,14 +87,14 @@ function recoverPending(): void {
   const switchBackup = getSecret(SWITCH_BACKUP_ACCOUNT);
   if (switchBackup) {
     if (restoreLive(switchBackup)) delSecret(SWITCH_BACKUP_ACCOUNT);
-    else warn('could not restore the credential saved before an interrupted quota check; backup kept');
+    else warn('could not restore the credential saved before an interrupted quota check; it is kept in the `_switch` backup. Check: agyp doctor');
   }
 
   const pending = getSecret(PENDING_ACCOUNT);
   if (!pending) return;
   if (agy.readLiveRaw()) return; // a login completed; the stale backup is harmless
   if (restoreLive(pending)) delSecret(PENDING_ACCOUNT);
-  else warn('could not restore the credential saved before an interrupted `agyp login`; backup kept');
+  else warn('could not restore the credential saved before an interrupted login; it is kept in the `_pending` backup. Check: agyp doctor');
 }
 
 /** How a command treats a running agy, and what to tell the user to run after a refusal. */
@@ -311,7 +311,7 @@ function cmdList(json: boolean): void {
     return;
   }
   if (index.profiles.length === 0) {
-    console.log(dim('no profiles configured yet. Run `agyp adopt` to save your current account, or `agyp login` to add one.'));
+    console.log(dim('no saved accounts yet. Save the one agy uses now: agyp adopt <label> --email <address>'));
     return;
   }
   index.profiles.forEach((profile, i) => {
@@ -321,7 +321,7 @@ function cmdList(json: boolean): void {
     const disabled = profile.disabled ? dim(' [disabled]') : '';
     console.log(`${marker} ${String(i + 1).padStart(2)}. ${profile.email.padEnd(30)}${label}${disabled}${used}`);
   });
-  if (!active) warn('agy is not signed in as any saved profile. Run `agyp use <target>` or `agyp adopt`.');
+  if (!active) warn('agy is not signed in as any saved account. Pick one: agyp use <account>  (or save the current one: agyp adopt <label> --email <address>)');
 }
 
 async function cmdUse(target: string, guard: Guard): Promise<void> {
@@ -862,7 +862,7 @@ async function cmdUsage(
         } else {
           const hit = cachedSnapshot(profile.email, OTHERS_CACHE_MS);
           if (!hit) {
-            const reason = 'no recent cached usage; run `agyp usage <email>`';
+            const reason = `no quota cached in the last ${OTHERS_CACHE_MS / 60_000} min. Check it live: agyp usage ${profile.label ?? profile.email}`;
             snapshots.push({ email: profile.email, models: [], disabled, error: reason });
             if (!json) console.log(`${bold(profile.email)}${disabled ? dim(' [disabled]') : ''}\n  ${red(reason)}`);
             continue;
@@ -1005,7 +1005,7 @@ async function cmdStatus(json: boolean): Promise<void> {
     console.log(
       `agy: ${yellow('signed in')} as an unrecognised credential` +
         (fingerprintPrefix ? ` ${dim(`(fingerprint ${fingerprintPrefix}…)`)}` : '') +
-        ` ${dim('(not a saved profile; run `agyp adopt --email <address>`)')}`,
+        ` ${dim('(not a saved account; save it: agyp adopt <label> --email <address>)')}`,
     );
   }
   if (expiry) {
@@ -1104,7 +1104,7 @@ function cmdDoctor(): void {
     line(true, `vault: ${index.profiles.length} profile(s) at ${indexPath()}`);
     const orphans = index.profiles.filter((p) => !getSecret(p.email));
     if (orphans.length > 0) {
-      line(false, `keyring entries missing for: ${orphans.map((o) => o.email).join(', ')}. Run \`agyp login --email <address>\` to re-add.`);
+      line(false, `keyring entries missing for: ${orphans.map((o) => o.email).join(', ')}. Sign in again: agyp login --email <address>`);
     }
   } catch (err) {
     line(false, err instanceof Error ? err.message : String(err));
