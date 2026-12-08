@@ -95,7 +95,8 @@ export function parseArgs(argv: string[]): Parsed {
     }
   }
 
-  let command = (positional[0] ?? 'help').toLowerCase();
+  // No command at all is the overview (`agyp`); `agyp help` and -h print the help.
+  let command = (positional[0] ?? '').toLowerCase();
   let remainingPositional = positional.slice(1);
 
   // If the invocation is `<label> login` (e.g. `agyp pa login` or `agyp work add`),

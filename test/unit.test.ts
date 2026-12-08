@@ -9,7 +9,6 @@ import { COMMAND_HELP, HELP } from '../src/help.js';
 import { validateLabel } from '../src/index.js';
 import { decodeGoKeyring, winTarget } from '../src/keyring.js';
 import { resetLabel, spinner } from '../src/render.js';
-import { cmdSpinner, getRandomSpinnerText, SPINNER_TEXTS } from '../src/spinner.js';
 import { COMMAND_ALIASES, findBestMatch, levenshtein } from '../src/suggest.js';
 import { fingerprint, resolve, upsert, type VaultIndex } from '../src/vault.js';
 
@@ -56,8 +55,8 @@ describe('parseArgs', () => {
     expect(() => parseArgs(['login', '--label='])).toThrow(UserError);
   });
 
-  it('defaults to help', () => {
-    expect(parseArgs([]).command).toBe('help');
+  it('treats no command as the overview, and -h as help', () => {
+    expect(parseArgs([]).command).toBe('');
     expect(parseArgs(['-h']).flags.has('help')).toBe(true);
   });
 
@@ -280,7 +279,7 @@ describe('guest browser shim', () => {
 
 describe('help text', () => {
   it('includes label command in general and command help', () => {
-    expect(HELP).toContain('label <target> [name]');
+    expect(HELP).toContain('agyp label <account> <new-label>');
     expect(COMMAND_HELP.label).toContain('agyp label');
     expect(COMMAND_HELP.label).toContain('agyp rename');
     expect(COMMAND_HELP.stats).toContain('agyp stats');
@@ -323,55 +322,13 @@ describe('Did You Mean suggestions', () => {
   });
 });
 
-describe('spinner command and controller', () => {
-  it('includes standard status messages in SPINNER_TEXTS', () => {
-    expect(SPINNER_TEXTS).toContain('identifying account');
-    expect(SPINNER_TEXTS).toContain('syncing current credential');
-    expect(SPINNER_TEXTS).toContain('identifying new account');
-    expect(SPINNER_TEXTS).toContain('loading profiles');
-    expect(SPINNER_TEXTS).toContain('syncing credential');
-    expect(SPINNER_TEXTS).toContain('syncing profile updates');
-    expect(SPINNER_TEXTS).toContain('checking model lineup');
-    expect(SPINNER_TEXTS).toContain('running health checks');
-    expect(SPINNER_TEXTS.length).toBeGreaterThanOrEqual(8);
-  });
-
-  it('getRandomSpinnerText selects a valid text and excludes current if possible', () => {
-    const text = getRandomSpinnerText();
-    expect(SPINNER_TEXTS).toContain(text);
-
-    const nextText = getRandomSpinnerText('identifying account');
-    expect(SPINNER_TEXTS).toContain(nextText);
-    expect(nextText).not.toBe('identifying account');
-  });
-
+describe('spinner controller', () => {
   it('spinner creates controller with update method and stops cleanly', () => {
     const stop = spinner('initial test');
     expect(typeof stop).toBe('function');
     expect(typeof stop.update).toBe('function');
     expect(() => stop.update('updated test')).not.toThrow();
     expect(() => stop()).not.toThrow();
-  });
-
-  it('cmdSpinner validates input duration', async () => {
-    await expect(cmdSpinner('-5')).rejects.toThrow(UserError);
-    await expect(cmdSpinner('0')).rejects.toThrow(UserError);
-    await expect(cmdSpinner('abc')).rejects.toThrow(UserError);
-  });
-
-  it('cmdSpinner executes with short duration', async () => {
-    await expect(cmdSpinner('0.05')).resolves.toBeUndefined();
-  });
-
-  it('maps spin and loading aliases to spinner', () => {
-    expect(COMMAND_ALIASES['spin']).toBe('spinner');
-    expect(COMMAND_ALIASES['loading']).toBe('spinner');
-  });
-
-  it('documents spinner in help', () => {
-    expect(HELP).toContain('spinner [seconds]');
-    expect(COMMAND_HELP['spinner']).toBeDefined();
-    expect(COMMAND_HELP['spinner']).toContain('agyp spinner');
   });
 });
 

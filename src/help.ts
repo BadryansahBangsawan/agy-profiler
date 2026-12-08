@@ -1,345 +1,188 @@
+import { cachePhrase, DEFAULT_MIN_REMAINING } from './config.js';
 import { bold } from './render.js';
 
-export const USE_VS_RUN = `${bold('USE vs RUN')}
-  ${bold('use')} only swaps the credential and exits. agy is not started; the next time you
-  start agy yourself (from any terminal or the Antigravity editor), it launches
-  as that account, and stays there until you switch again. It refuses to run
-  while agy is open, because a running agy rewrites the credential on token
-  refresh and would undo the swap.
+const RUNNING_AGY = `A running agy writes its own credential back, so switching commands refuse while it
+  runs and list its processes. Close every agy window and pane first (conversations are kept:
+  agy --conversation <id>). If agyp is wrong and agy is really closed: --ignore-running-agy.`;
 
-  ${bold('run')} swaps (only if you name a target) and then launches agy right there,
-  attached to your terminal. Everything after ${bold('--')} is handed to agy untouched.
-  When agy exits, any token it refreshed is written back to that profile. With no
-  target it launches agy as whoever is already active.
+export const HELP = `${bold('agyp')}: switch the Antigravity CLI (agy) between your saved accounts
 
-  Rule of thumb: ${bold('use')} to change the default account, ${bold('run')} to start a session now.
+${bold('EVERYDAY')}
+  agyp                          Who is active, every account's quota, the next command to run
+  agyp use best --refresh       agy ran out of quota: switch to the best account in the same
+                                group (PRO stays PRO). Close agy first, then start agy as usual
+  agyp run best --refresh       The same, then start agy right here (outside Herdr)
+  agyp use <account>            Pick an account by hand; ignores group and reserve
+  agyp usage                    Live quota of the active account (--all: every account, slow)
+  agyp doctor                   Health check: keyring, agy, saved accounts, is agy running
+
+${bold('ACCOUNTS')}
+  agyp adopt <label> --email <address>   Save the account agy is signed in to now
+  agyp login <label> --email <address>   Sign in to another account and save it
+  agyp list                              Saved accounts (● = active)
+  agyp label <account> <new-label>       Rename; labels like PRO-1, TRIAL-2 form groups
+  agyp disable|enable <account>          Keep an account out of auto-switch, or back in
+  agyp remove <account>                  Delete a saved account and its credential
+
+${bold('LESS OFTEN')}
+  agyp min [percent]       Reserve every account keeps before auto-switch leaves it (default ${DEFAULT_MIN_REMAINING}%)
+  agyp stats               Cached quota summary and recommended account
+  agyp status              Active account and token state
+  agyp run [account]       Start agy as an account, without auto-pick
+  agyp refresh [account]   Let agy refresh an account's token (through agy usage)
+  agyp update              Update agy and report model changes
+
+  <account> is a label, a list number, an email or the start of one.
+  Quota cache: ${cachePhrase()}; --refresh skips it. --json works on
+  list, status, usage and stats. agyp help <command> explains one command.
+  Old names (best, auto, switch, quota, ...) still work and print their new name.
+
+${bold('EXIT CODES')}
+  0 ok · 1 error · 2 bad command or account name · 3 no account above the reserve
+  4 agy is running · 5 credential problem · 6 another agyp command is busy
+  run: agy's own exit code once agy has started
 `;
 
-export const HELP = `${bold('agyp')}: profile manager for the Antigravity CLI
-
-${bold('USAGE')}
-  agyp <command> [target] [options]
-
-  A ${bold('target')} is an email, a list number, a label, or an email prefix.
-
-${bold('COMMANDS')}
-  adopt [label] [--email <address>]  Save current agy login as profile (aliases: save, capture, claim)
-  login [label] [--email <address>]  Add a new account profile (aliases: add, signin, auth)
-  list                            List saved profiles and active one (aliases: ls, show, all)
-  disable <target>                Disable a profile and switch if it is active
-  enable <target>                 Make a disabled profile available for use again
-  refresh [target]                Force a credential refresh through \`agy usage\`
-  use <target>                    Make a profile agy's active account (aliases: switch, select, set)
-  run [target] [-- args]          Switch profile and launch agy CLI (aliases: start, exec, launch)
-  auto                            Keep the active profile while it has capacity (aliases: auto-use)
-  autorun [-- args]               Auto-select a usable profile and launch agy (aliases: best, pick, auto-run)
-  usage [target]                  Show quota through the official \`agy usage\` (aliases: quota, credits, limits)
-  update [--check]                Update agy CLI and check model lineup (aliases: upgrade, sync-models)
-  status                          Show active profile and sync status (aliases: info, st, whoami)
-  label <target> [name]           Set, update, or clear profile label (aliases: rename, tag, alias)
-  min [percent]                   Show or set the auto-switch reserve (default 5%)
-  remove <target>                 Delete a profile (aliases: rm, delete, del, unlink)
-  doctor                          Check system health and diagnostics (aliases: check, health)
-  stats                           Cached quota statistics across profiles (aliases: plan, statistics, metrics)
-  spinner [seconds]               Show interactive loading spinner demo (aliases: spin, loading)
-
-${USE_VS_RUN}
-${bold('OPTIONS')}
-  --all               usage: check every saved profile live (slow; default is active 1m + others 5m cache)
-  --refresh           usage/auto: bypass the quota cache (active 1m, others 5m)
-  --auto, --best      use/run: automatically pick a usable account
-  --check             update: only report model changes, do not update agy
-  --json              usage/list/status/stats: machine-readable output
-  --label             adopt/login: a short name you can use as a target
-  --email             adopt/login: the account address (needed when agy does not expose it)
-  --clear             label: remove a profile's label
-  --force             use/run/login/usage: proceed even if agy appears to be running
-  -d, --default-browser login/run: sign in in your normal browser instead of a
-                      Chrome guest window (aliases: --browser, --system-browser, --no-guest)
-  -h, --help          This text, or \`agyp help <command>\` for command-specific help
-
-${bold('EXAMPLES')}
-  agyp adopt --label personal --email you@gmail.com   # save the current agy login
-  agyp login --label work --email work@gmail.com      # add a second account
-  agyp login pa --email pa@gmail.com                  # label and email together
-  agyp label 1 hello               # label profile #1 as "hello"
-  agyp label work personal         # rename label "work" to "personal"
-  agyp label personal --clear      # remove label from personal profile
-  agyp usage                       # active profile live, others from cache
-  agyp usage --all                 # check every profile live (slow)
-  agyp usage work                  # check one profile live
-  agyp best                        # keep the active account if it still has quota
-  agyp use best                    # switch only when the active account is exhausted
-  agyp run best                    # auto-pick and launch agy immediately
-  agyp run work                    # launch agy using work profile
-  agyp spinner 6                   # run spinner for 6 seconds
-`;
+const AUTO_SWITCH = `Auto-switch keeps the active account while its lowest quota bucket is above the
+  reserve (${DEFAULT_MIN_REMAINING}% by default, see agyp min). Otherwise it picks the account with the most left
+  inside the active account's group: a label like PRO-1 or TRIAL-2 groups by the text
+  before the final number, case-insensitive; labels without a number pick from all.
+  If no account in the group is above the reserve it stays put, prints the earliest
+  reset, and exits 3. Quota cache: ${cachePhrase()}; --refresh reads it live.
+  A decision made on cached quota says so and how old it was.`;
 
 export const COMMAND_HELP: Record<string, string> = {
-  disable: `agyp disable <target> [--force]
-  Keeps the account saved and excluded from selection. Usage can still check it
-  from a cached snapshot or when named explicitly.
-  When disabling the active account, switches to the best remaining enabled account
-  in the same label group (any profile when the label has no numeric suffix) that is
-  above the auto-switch reserve. If none qualifies, the disable is refused and the
-  account stays enabled. The switch must succeed for the change to take effect.`,
-  enable: `agyp enable <target>
-  Makes the saved account available to use, run, best, and stats again.`,
-  refresh: `agyp refresh [target] [--force]
-  Runs the official 'agy usage' command for the target so agy refreshes its
-  credential if needed, then saves the rotated token. Defaults to the active
-  account. An explicitly named disabled account is installed temporarily and
-  swapped back. Close a running agy first.`,
-  adopt: `${bold('agyp adopt')} - Save current agy sign-in as a profile
+  use: `${bold('agyp use')} - Make an account agy's active account (agy is not started)
 
-${bold('USAGE')}
-  agyp adopt [label] [--email <address>]
-  agyp <label> adopt
+  agyp use best [--refresh]      Switch only if the active account is at the reserve
+  agyp use <account>             Pick by hand: any group, ignores the reserve
 
-${bold('DESCRIPTION')}
-  Captures the credential currently used by agy and saves it into the vault as a profile.
-  agy does not expose the account address to third-party tools, so pass --email
-  the first time (or answer the prompt in an interactive terminal).
-  If a label is provided (either positionally or via --label), the short name can be used as a target in other agyp commands.
+  The next agy you start (any terminal or pane) runs as that account and stays there
+  until you switch again. Nothing switches in the background.
 
-${bold('OPTIONS')}
-  --label <name>    Set a friendly label for the captured profile.
-  --email <address> Account address to store with the credential.
-`,
+  ${AUTO_SWITCH}
 
-  login: `${bold('agyp login')} - Add a new account profile
+  ${RUNNING_AGY}`,
 
-${bold('USAGE')}
-  agyp login [label] [--email <address>] [--force] [-d] [--default-browser] [-- <agy args>]
-  agyp <label> login [--email <address>] [--force] [-d] [--default-browser] [-- <agy args>]
+  run: `${bold('agyp run')} - Switch, then start agy attached to this terminal
 
-${bold('DESCRIPTION')}
-  Clears agy's live credential, launches agy so you can sign in to a new account,
-  and captures the result as a new saved profile.
-  A friendly label can be passed directly as a positional argument (e.g. 'agyp login pa' or 'agyp pa login') or via --label.
-  Pass --email with the account address; without it, agyp prompts in an interactive terminal.
+  agyp run best [--refresh] [-- <agy args>]   Auto-pick as in "agyp use best", then start agy
+  agyp run [account] [-- <agy args>]          Start agy as that account (or the active one)
 
-  By default, sign-in opens in an isolated Chrome guest window to avoid interference
-  with your default browser profile.
+  Everything after -- goes to agy unchanged. When agy exits, the token it used is saved
+  back to the account that owns it, and agyp exits with agy's exit code. If no account
+  is above the reserve, agy is not started (exit 3). Sign-in pages open in a Chrome guest
+  window; -d / --default-browser uses your normal browser.
 
-${bold('OPTIONS')}
-  --label <name>        Set a friendly label for the new profile.
-  --email <address>     Account address to store with the new credential.
-  --force               Proceed even if agy appears to be currently running.
-  -d, --default-browser Open sign-in in your default system browser instead of Chrome guest window
-                        (aliases: --browser, --system-browser, --no-guest).
-`,
+  ${AUTO_SWITCH}
 
-  list: `${bold('agyp list')} - List all saved profiles
+  ${RUNNING_AGY}`,
 
-${bold('USAGE')}
-  agyp list [--json]
-  agyp ls [--json]
+  usage: `${bold('agyp usage')} - Quota through the official "agy usage --json"
 
-${bold('DESCRIPTION')}
-  Displays all saved profiles in the vault, indicating which profile agy is currently using,
-  along with labels and last-used dates.
+  agyp usage [account] [--all] [--refresh] [--json] [--models]
 
-${bold('OPTIONS')}
-  --json    Output machine-readable JSON format.
-`,
+  Default: the active account live, the others from the cache. Quota cache:
+  ${cachePhrase()}. Naming an account checks it live. --all checks every account live by installing each
+  one briefly and putting the active one back (slow; it rotates the credential, so use it
+  sparingly). While agy runs, usage shows cached data only.`,
 
-  use: `${bold('agyp use')} - Switch agy's active account profile
+  adopt: `${bold('agyp adopt')} - Save the account agy is signed in to now
 
-${bold('USAGE')}
-  agyp use <target> [--force]
-  agyp use best [--force]
-  agyp switch <target> [--force]
+  agyp adopt <label> --email <address>
 
-${bold('DESCRIPTION')}
-  Swaps agy's live credential with the credential of the specified target profile.
-  Target can be an email, 1-based list index, label, email prefix, or 'best' to auto-select.
+  agy does not tell other tools the account address, so pass --email (or answer the
+  prompt in a terminal). The label is how you name the account later (PRO-1, TRIAL-2).`,
 
-${USE_VS_RUN}`,
+  login: `${bold('agyp login')} - Sign in to another account and save it
 
-  run: `${bold('agyp run')} - Switch profile and launch agy CLI
+  agyp login <label> --email <address> [-d] [-- <agy args>]
 
-${bold('USAGE')}
-  agyp run [target] [--force] [-d] [--default-browser] [-- <agy args>]
-  agyp run best [--force] [-d] [--default-browser] [-- <agy args>]
-  agyp start [target] [--force] [-d] [--default-browser] [-- <agy args>]
+  Starts agy with no credential; sign in, then exit agy to finish. Your previous account
+  is put back if anything fails. Sign-in opens in a Chrome guest window; -d uses your
+  normal browser. Refuses while agy runs, or while agy holds an account agyp has not
+  saved (save that first with agyp adopt).`,
 
-${bold('DESCRIPTION')}
-  Switches to the target profile (if specified) and launches agy right in your terminal.
-  Everything after '--' is passed directly to agy.
+  list: `${bold('agyp list')} - Saved accounts, ● marks the active one
 
-${USE_VS_RUN}`,
+  agyp list [--json]`,
 
-  auto: `${bold('agyp auto')} - Stay on the active profile while it has quota
+  label: `${bold('agyp label')} - Show, set or clear an account's label
 
-${bold('USAGE')}
-  agyp auto [--refresh] [--force]
-  agyp use best [--refresh] [--force]
-  agyp use --auto [--refresh] [--force]
+  agyp label <account>              Show it
+  agyp label <account> <new-label>  Set or rename (also: agyp rename)
+  agyp label <account> --clear      Remove it
 
-${bold('DESCRIPTION')}
-  Reads the active profile first through 'agy usage'. While its lowest live
-  bucket stays above the global reserve (default 5%, see 'agyp min'), it stays there.
-  It only checks and switches to another enabled profile when the active one falls
-  to the reserve or below. Selection stays inside the
-  active profile's label group: a label like 'TRIAL-1' or 'PRO-4' groups accounts by
-  the text before the final number, so an exhausted TRIAL account never switches to
-  a PRO account. Labels without a numeric suffix select from every profile.
-  If no profile in that group is above the reserve, it stays on the active account
-  and exits without switching.
-  The active account's cache is valid for one minute; other accounts use five minutes.
-  --refresh forces a live check.
-`,
+  Labels are 1-32 letters, digits, ".", "_" or "-", not only digits, not a command name.
+  PRO-1, PRO-2 ... form the group PRO for auto-switch.`,
 
-  autorun: `${bold('agyp autorun')} - Auto-select a usable profile and launch agy
+  disable: `${bold('agyp disable')} - Keep an account saved but out of auto-switch
 
-${bold('USAGE')}
-  agyp best [--refresh] [--force] [-d] [--default-browser] [-- <agy args>]
-  agyp autorun [--refresh] [--force] [-d] [--default-browser] [-- <agy args>]
-  agyp run best [--refresh] [--force] [-d] [--default-browser] [-- <agy args>]
-  agyp best run [--refresh] [--force] [-d] [--default-browser] [-- <agy args>]
-  agyp auto-run [--refresh] [--force] [-d] [--default-browser] [-- <agy args>]
-  agyp run --auto [--refresh] [--force] [-d] [--default-browser] [-- <agy args>]
+  agyp disable <account>
 
-${bold('DESCRIPTION')}
-  Keeps the active profile while its lowest bucket stays above the global reserve
-  (default 5%, see 'agyp min'), otherwise checks the remaining enabled profiles in
-  the same label group and installs the one with the most capacity above the reserve.
-  If none is above the reserve, it prints the earliest reset and exits without
-  launching agy. A label like 'TRIAL-1' or 'PRO-4' groups accounts by the text
-  before the final number, so TRIAL accounts never switch to PRO accounts. Labels
-  without a numeric suffix select from every profile. Then immediately launches
-  the agy CLI attached to your terminal.
-`,
+  Disabling the active account switches to the best account above the reserve in the
+  same group first; if there is none, nothing changes. agyp enable <account> undoes it.`,
 
-  usage: `${bold('agyp usage')} - View quota through the official agy command
+  enable: `${bold('agyp enable')} - Let a disabled account be used again
 
-${bold('USAGE')}
-  agyp usage [target] [--all] [--refresh] [--json]
-  agyp quota [target] [--all] [--refresh] [--json]
+  agyp enable <account>`,
 
-${bold('DESCRIPTION')}
-  Runs the unmodified 'agy usage --json' command instead of calling Google
-  endpoints. By default the active profile uses a one-minute cache and other
-  profiles use five minutes. Naming a target checks it live; --all checks every
-  profile live (slow, because each inactive profile is installed and swapped
-  back); --refresh bypasses the cache.
-  --all temporarily rotates the live credential through each profile; run it
-  sparingly if you care about anti-abuse signals.
+  remove: `${bold('agyp remove')} - Delete a saved account and its stored credential
 
-${bold('OPTIONS')}
-  --all      Check every saved profile live.
-  --refresh  Bypass the quota cache.
-  --json     Output machine-readable JSON snapshots.
-`,
+  agyp remove <account>
 
-  update: `${bold('agyp update')} - Update agy CLI and check model lineup changes
-
-${bold('USAGE')}
-  agyp update [--check] [--force]
-
-${bold('DESCRIPTION')}
-  Updates the agy CLI binary and checks if the available model lineup has changed.
-
-${bold('OPTIONS')}
-  --check    Only check for model lineup changes without updating agy.
-  --force    Proceed even if agy is currently running.
-`,
-
-  status: `${bold('agyp status')} - Show active profile and sync status
-
-${bold('USAGE')}
-  agyp status [--json]
-
-${bold('DESCRIPTION')}
-  Displays the signed-in account in agy, access token expiration, vault index path,
-  and whether agy's live credential matches a saved profile.
-
-${bold('OPTIONS')}
-  --json    Output machine-readable JSON status format.
-`,
-
-  label: `${bold('agyp label')} - Set, rename, or clear a profile's label
-
-${bold('USAGE')}
-  agyp label <target> [new-label] [--clear]
-  agyp rename <target> <new-label>
-
-${bold('DESCRIPTION')}
-  Sets, updates, or removes the friendly label for a profile (e.g. \`agyp label 1 hello\` labels account #1 as "hello").
-  Target can be an email, 1-based list index, existing label, or email prefix.
-  Note: labels cannot be numbers only (e.g. "123" is forbidden because digits resolve to list numbers).
-
-${bold('OPTIONS')}
-  --clear    Remove the label from the specified profile.
-`,
-
-  remove: `${bold('agyp remove')} - Delete a profile and its stored credentials
-
-${bold('USAGE')}
-  agyp remove <target>
-  agyp rm <target>
-
-${bold('DESCRIPTION')}
-  Deletes a profile from the vault index and removes its credentials from the system keyring.
-`,
+  Removing the active account leaves agy signed in to it until you switch.`,
 
   min: `${bold('agyp min')} - Show or set the auto-switch reserve
 
-${bold('USAGE')}
-  agyp min
-  agyp min 5
-  agyp min 10%
+  agyp min          Show it
+  agyp min 10       Set it (0-100, "10%" works too)
 
-${bold('DESCRIPTION')}
-  A profile is usable for auto-switch only while its lowest live quota bucket
-  (weekly or five hour) stays above this percentage. The active account is kept
-  while it is above the reserve; otherwise agyp switches to the best candidate in
-  the same label group that is also above it. If no candidate qualifies, auto-switch
-  stays put and autorun exits without launching agy.
+  An account is usable for auto-switch only while its lowest quota bucket is above this
+  percentage. 0 uses accounts until they are empty. Stored in ~/.agy-profiler/config.json.`,
 
-  The default is 5%. Use 0 to use accounts until they are fully exhausted; when
-  every account is at 0, auto-switch stops instead of picking one. The value is
-  stored in ~/.agy-profiler/config.json.
-`,
+  stats: `${bold('agyp stats')} - Cached quota summary across enabled accounts
 
-  doctor: `${bold('agyp doctor')} - Check system health and backend diagnostics
+  agyp stats [--json] [--reset]
 
-${bold('USAGE')}
+  Averages per quota pool and the recommended account (above the reserve), with the
+  age of the data behind it. Refresh the data with agyp usage. --reset clears the cache.`,
+
+  status: `${bold('agyp status')} - Active account and token state
+
+  agyp status [--json]
+
+  The --json shape is stable: signedIn, activeProfile, unknownFingerprint,
+  accessTokenExpiry, profiles.`,
+
+  doctor: `${bold('agyp doctor')} - Health check
+
   agyp doctor
 
-${bold('DESCRIPTION')}
-  Verifies OS keyring backend accessibility, agy binary presence on PATH,
-  Node.js version requirements, vault index integrity, and process state.
-`,
+  Keyring backend, agy on PATH, node version, saved accounts and their keyring entries,
+  the reserve, running agy processes, and any interrupted switch waiting to be restored.`,
 
-  stats: `${bold('agyp stats')} - View cached quota statistics
+  refresh: `${bold('agyp refresh')} - Let agy refresh an account's token
 
-${bold('USAGE')}
-  agyp stats [--json] [--reset]
-  agyp plan [--json] [--reset]
-  agyp statistics [--json] [--reset]
+  agyp refresh [account]
 
-${bold('DESCRIPTION')}
-  Displays cached quota statistics across enabled accounts: quota pools, average
-  remaining capacity, exhausted buckets, and the recommended account. The
-  recommendation only considers accounts above the 'agyp min' reserve. Run
-  'agyp usage' first to refresh the cache. The official 'agy usage' output
-  does not include plan names or prompt-credit totals.
+  Runs "agy usage" for the account (installing it briefly if it is not active) so agy
+  refreshes its token, then saves it. ${RUNNING_AGY}`,
 
-${bold('OPTIONS')}
-  --json     Output machine-readable JSON stats format.
-  --reset    Clear cached usage statistics.
-`,
+  update: `${bold('agyp update')} - Update agy and report model lineup changes
 
-  spinner: `${bold('agyp spinner')} - Show interactive loading spinner demo
+  agyp update [--check]
 
-${bold('USAGE')}
-  agyp spinner [seconds]
-  agyp spin [seconds]
+  --check only compares the model lineup. Refuses while agy runs.`,
+};
 
-${bold('DESCRIPTION')}
-  Runs an interactive terminal spinner for the specified duration (default: 10s),
-  switching between random status messages every 3 seconds.
-`,
+/** Help topic for a command typed under an old name. */
+export const HELP_TOPIC: Record<string, string> = {
+  best: 'run',
+  pick: 'run',
+  autorun: 'run',
+  'auto-run': 'run',
+  'run-auto': 'run',
+  auto: 'use',
+  'auto-use': 'use',
 };
