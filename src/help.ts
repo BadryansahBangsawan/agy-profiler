@@ -84,8 +84,8 @@ export const COMMAND_HELP: Record<string, string> = {
   in the background or mid-session.
 
   Everything after -- goes to agy unchanged. When agy exits, the token it used is saved
-  back to the account that owns it, and agyp exits with agy's exit code. If no account
-  is above the reserve, agy is not started (exit 3). Sign-in pages open in a Chrome guest
+  back to the account that owns it, and agyp exits with agy's exit code. run best does not
+  start agy when no account is above the reserve (exit 3). Sign-in pages open in a Chrome guest
   window; -d / --default-browser uses your normal browser.
 
   ${AUTO_SWITCH}
