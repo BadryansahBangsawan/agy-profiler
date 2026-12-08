@@ -6,4 +6,7 @@ dist/
 .env.local
 .DS_Store
 coverage/
-*.tsbuildinfo
+*.tsbuildinfo.env.*
+*.pem
+*.key
+agyp-backup*
