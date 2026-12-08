@@ -18,10 +18,19 @@ export function ensurePrivateDir(dir: string): void {
   }
 }
 
-/** Replace `path` with `data` in one step. Throws and leaves the old file untouched on failure. */
+/** Write a file in the vault directory: private directory, atomic 0600 file. */
+export function writePrivateFile(path: string, data: string): void {
+  ensurePrivateDir(dirname(path));
+  writeFileAtomic(path, data);
+}
+
+/**
+ * Replace `path` with `data` in one step (0600). Throws and leaves the old file untouched on
+ * failure. Creates a missing directory as 0700 but never changes an existing one's mode.
+ */
 export function writeFileAtomic(path: string, data: string): void {
   const dir = dirname(path);
-  ensurePrivateDir(dir);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tmp = join(dir, `.${basename(path)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
   try {
     writeFileSync(tmp, data, { mode: 0o600, flag: 'wx' });

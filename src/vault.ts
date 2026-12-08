@@ -10,11 +10,12 @@
  * read instead of decrypting every profile.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parseBlob, readLiveRaw, writeLive } from './agy.js';
 import { UserError } from './args.js';
+import { writePrivateFile } from './fsutil.js';
 import { fetchAgyUsage, type Snapshot } from './usage.js';
 import * as keyring from './keyring.js';
 import { ALL_COMMAND_NAMES, COMMAND_ALIASES, findBestMatch, formatSuggestion } from './suggest.js';
@@ -82,22 +83,7 @@ export function loadIndex(): VaultIndex {
 }
 
 export function saveIndex(index: VaultIndex): void {
-  const dir = vaultDir();
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const target = indexPath();
-  const tmp = join(dir, `profiles.json.tmp.${process.pid}.${Date.now()}`);
-  const data = JSON.stringify(index, null, 2) + '\n';
-  try {
-    writeFileSync(tmp, data, { mode: 0o600 });
-    renameSync(tmp, target);
-  } catch {
-    writeFileSync(target, data, { mode: 0o600 });
-    try {
-      rmSync(tmp, { force: true });
-    } catch {
-      // ignore
-    }
-  }
+  writePrivateFile(indexPath(), JSON.stringify(index, null, 2) + '\n');
 }
 
 function encodeAccount(account: string): string {
@@ -138,8 +124,7 @@ export function setSecret(email: string, raw: string): void {
     } catch {
       // Keyring is unavailable; the file is the only copy.
     }
-    mkdirSync(secretsDir(), { recursive: true, mode: 0o700 });
-    writeFileSync(join(secretsDir(), encodeAccount(email)), raw, { mode: 0o600 });
+    writePrivateFile(join(secretsDir(), encodeAccount(email)), raw);
   } else {
     const file = join(secretsDir(), encodeAccount(email));
     if (existsSync(file)) {
