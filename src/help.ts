@@ -23,6 +23,7 @@ ${bold('ACCOUNTS')}
   agyp label <account> <new-label>       Rename; labels like PRO-1, TRIAL-2 form groups
   agyp disable|enable <account>          Keep an account out of auto-switch, or back in
   agyp remove <account>                  Delete a saved account and its credential
+  agyp backup <file> / restore <file>    Passphrase-encrypted copy of every saved account
 
 ${bold('LESS OFTEN')}
   agyp min [percent]       Reserve every account keeps before auto-switch leaves it (default ${DEFAULT_MIN_REMAINING}%)
@@ -131,9 +132,26 @@ export const COMMAND_HELP: Record<string, string> = {
 
   agyp remove <account> [--yes]
 
-  Asks before deleting, because it cannot be undone. --yes
+  Asks before deleting, because it cannot be undone (keep a copy: agyp backup). --yes
   skips the question and is required outside a terminal. Removing the active account
   leaves agy signed in to it until you switch.`,
+
+  backup: `${bold('agyp backup')} - Save every account and its credential to an encrypted file
+
+  agyp backup <file>
+
+  Asks for a passphrase (12+ characters, typed twice, never echoed) and writes a new
+  owner-only file; it never overwrites one. scrypt + AES-256-GCM encrypt everything,
+  emails included. Without the passphrase the file cannot be opened. Keep it off
+  shared disks; a backup holds working refresh tokens.`,
+
+  restore: `${bold('agyp restore')} - Put accounts from a backup back
+
+  agyp restore <file> [--replace]
+
+  Adds the accounts that are missing and refreshes those saved with the same credential.
+  An account saved now with a different credential is kept unless --replace is given.
+  The account agy uses now is never changed.`,
 
   min: `${bold('agyp min')} - Show or set the auto-switch reserve
 
