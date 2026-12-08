@@ -7,7 +7,7 @@ import { loadConfig } from './config.js';
 import { bold, cyan, dim, formatAge, formatReset, green, red, yellow } from './render.js';
 import { loadUsageCache } from './stats.js';
 import { usageScore } from './usage.js';
-import { activeEmail, loadIndex, type ProfileMeta } from './vault.js';
+import { activeEmail, labelGroup, loadIndex, type ProfileMeta } from './vault.js';
 
 const SWITCH = 'agyp use best --refresh';
 
@@ -22,6 +22,11 @@ export interface NextStepInput {
   reservePercent: number;
   /** Running agy processes. */
   running: number;
+  /**
+   * Set when every enabled account in the active account's group is cached at or under the
+   * reserve with its reset still ahead, so `use best` would refuse. group null: ungrouped.
+   */
+  groupOut?: { group: string | null; earliest: string; other?: string };
 }
 
 /** The single next command for the current state, as one line. */
@@ -39,7 +44,16 @@ export function nextStep(s: NextStepInput): string {
       ? `quota of ${s.active} is not known yet. ${closeFirst}agyp usage`
       : `check the quota of ${s.active}: agyp usage`;
   }
-  if (s.activeFraction <= s.reservePercent / 100) return `${s.active} is out of quota. ${closeFirst}${SWITCH}`;
+  if (s.activeFraction <= s.reservePercent / 100) {
+    const out = s.groupOut;
+    if (!out) return `${s.active} is out of quota. ${closeFirst}${SWITCH}`;
+    const head =
+      `${out.group ? `every ${out.group} account` : 'every account'} is at or under the ` +
+      `${s.reservePercent}% reserve; earliest: ${out.earliest}.`;
+    if (!out.other) return `${head} Wait for it, then check again: agyp`;
+    const close = s.running > 0 ? `close agy (${s.running} running), then run: ` : '';
+    return `${head} Wait for it, or switch group by hand: ${close}agyp use ${out.other}`;
+  }
   return `nothing to do: start agy as usual. When it runs out of quota: ${SWITCH}`;
 }
 
@@ -62,6 +76,33 @@ export function cmdOverview(): void {
     const fetched = Date.parse(cache.fetchedAt[email] ?? cache.lastUpdated);
     const score = usageScore(snapshot, now);
     return { score, ageMs: Number.isFinite(fetched) ? now - fetched : undefined };
+  };
+
+  const reserve = minRemaining / 100;
+  const groupOut = (): NextStepInput['groupOut'] => {
+    if (!active) return undefined;
+    const group = labelGroup(active.label);
+    const enabled = index.profiles.filter((p) => !p.disabled);
+    const pool = group ? enabled.filter((p) => labelGroup(p.label) === group) : enabled;
+    let earliest: { profile: ProfileMeta; ms: number } | undefined;
+    for (const profile of pool) {
+      const score = known(profile.email)?.score;
+      // Unknown quota, quota left, or a reset already passed: a live `use best` may still switch.
+      if (!score || score.fraction > reserve || score.resetMs === undefined || score.resetMs <= 0) return undefined;
+      if (!earliest || score.resetMs < earliest.ms) earliest = { profile, ms: score.resetMs };
+    }
+    if (!earliest) return undefined;
+    const others = enabled.filter((p) => !pool.includes(p));
+    const withQuota = others
+      .map((profile) => ({ profile, fraction: known(profile.email)?.score?.fraction }))
+      .filter((entry): entry is { profile: ProfileMeta; fraction: number } => entry.fraction !== undefined && entry.fraction > reserve)
+      .sort((a, b) => b.fraction - a.fraction)[0]?.profile;
+    const other = withQuota ?? others.find((profile) => !known(profile.email)?.score);
+    return {
+      group,
+      earliest: `${name(earliest.profile)} ${formatReset(earliest.ms, now)}`,
+      other: other ? name(other) : undefined,
+    };
   };
 
   if (active) {
@@ -105,6 +146,7 @@ export function cmdOverview(): void {
       activeFraction: active ? known(active.email)?.score?.fraction : undefined,
       reservePercent: minRemaining,
       running,
+      groupOut: groupOut(),
     })}`,
   );
 }

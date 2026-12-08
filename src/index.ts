@@ -25,7 +25,7 @@ import { ALL_COMMAND_NAMES, COMMAND_ALIASES, findBestMatch, formatSuggestion, re
 import { usageScore, type Snapshot } from './usage.js';
 import {
   PENDING_ACCOUNT, SWITCH_BACKUP_ACCOUNT, VAULT_SERVICE, activeEmail, delSecret, fingerprint,
-  getSecret, indexPath, install, loadIndex, pickDefault, resolve, saveIndex,
+  getSecret, indexPath, install, labelGroup, loadIndex, pickDefault, resolve, saveIndex,
   requireEnabled, secretsDir, setSecret, snapshotFor, upsert, validateLabel,
   type ProfileMeta, type VaultIndex,
 } from './vault.js';
@@ -543,13 +543,6 @@ interface SelectionOptions {
   sticky: boolean;
   refresh?: boolean;
   excludeEmail?: string;
-}
-
-/** Auto-switch group from a label like `TRIAL-1` or `PRO-4`; null means ungrouped. */
-function labelGroup(label?: string): string | null {
-  if (!label) return null;
-  const match = /^(.*)-\d+$/.exec(label.trim());
-  return match ? match[1]!.toUpperCase() : null;
 }
 
 /** Raised when every candidate in the active label group is at or below the reserve. */
