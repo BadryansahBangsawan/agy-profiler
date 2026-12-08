@@ -4,7 +4,7 @@
  */
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join, relative } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const spawnSync = vi.hoisted(() => vi.fn());
@@ -66,10 +66,17 @@ describe('keyring helpers are started by absolute path', () => {
     onPlatform('linux');
     const planted = binDir('secret-tool');
     const real = binDir('secret-tool');
-    vi.stubEnv('PATH', [relative(process.cwd(), planted), real].join(delimiter));
+    // Run from the planted folder so "." is a relative entry on every OS and drive layout.
+    const cwd = process.cwd();
+    process.chdir(planted);
+    vi.stubEnv('PATH', ['.', real].join(delimiter));
     spawnSync.mockReturnValue(ok());
 
-    keyring.set('agy-profiler', 'a@example.com', 'secret');
+    try {
+      keyring.set('agy-profiler', 'a@example.com', 'secret');
+    } finally {
+      process.chdir(cwd);
+    }
 
     expect(spawnSync.mock.calls[0]?.[0]).toBe(join(real, 'secret-tool'));
   });

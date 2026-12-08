@@ -5,7 +5,7 @@
  */
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join, relative } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as agy from '../src/agy.js';
 import { main } from '../src/index.js';
@@ -55,6 +55,7 @@ function workingKeyring(): Map<string, string> {
   vi.spyOn(keyring, 'del').mockImplementation((service, account) => {
     store.delete(`${service}/${account}`);
   });
+  vi.spyOn(keyring, 'backendAvailable').mockReturnValue({ ok: true, detail: 'test keyring' });
   return store;
 }
 
@@ -108,17 +109,23 @@ describe('the live credential at rest', () => {
 
 describe('the agy executable', () => {
   it('is found only in absolute PATH entries, never through a relative one', () => {
-    const dirs = [mkdtempSync(join(tmpdir(), 'agyp-planted-')), mkdtempSync(join(tmpdir(), 'agyp-real-'))];
-    for (const dir of dirs) {
+    const base = mkdtempSync(join(tmpdir(), 'agyp-path-'));
+    const [planted, real] = [join(base, 'planted'), join(base, 'real')];
+    for (const dir of [planted, real]) {
+      mkdirSync(dir);
       writeFileSync(join(dir, 'agy'), '#!/bin/sh\nexit 0\n');
       chmodSync(join(dir, 'agy'), 0o755);
     }
-    const [planted, real] = dirs as [string, string];
-    vi.stubEnv('PATH', [relative(process.cwd(), planted), real, '/usr/bin', '/bin'].join(delimiter));
+    // A relative entry resolves against the working folder; on Windows the folder may sit
+    // on another drive than the checkout, so work from the temp folder itself.
+    const cwd = process.cwd();
+    process.chdir(base);
+    vi.stubEnv('PATH', ['planted', real, '/usr/bin', '/bin'].join(delimiter));
     try {
       expect(agy.agyPath()).toBe(join(real, 'agy'));
     } finally {
-      for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+      process.chdir(cwd);
+      rmSync(base, { recursive: true, force: true });
     }
   });
 });
