@@ -30,11 +30,11 @@ The value is UTF-8 JSON:
 
 That is the complete account identity. Everything else under `~/.gemini/` (including `antigravity-cli/settings.json`, conversation history, skills, plugins, MCP config, and trusted workspaces) is account-independent and shared.
 
-When the OS keyring daemon is unavailable (such as headless Linux, SSH, or WSL environments without D-Bus Secret Service), `agy` falls back to storing the token in `~/.gemini/antigravity-cli/antigravity-oauth-token`. `agyp` checks the OS keyring first and falls back to this file, mirroring writes to both when switching profiles.
+When the OS keyring daemon is unavailable (such as headless Linux, SSH, or WSL environments without D-Bus Secret Service), `agy` falls back to storing the token in `~/.gemini/antigravity-cli/antigravity-oauth-token`. `agyp` reads the OS keyring first and falls back to this file. A switch writes the keyring entry and removes the file when the keyring accepted the write; it writes the file only when the keyring refuses or `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` is set. agy itself reads the keyring first, so a stale file copy would be a plaintext token with no purpose. `agyp doctor` reports a file that is still there.
 
 Two architectural principles follow:
 
-1. **A profile switch updates the live keyring entry and token file.** No file shuffling, no `%APPDATA%` redirection, and no per-profile home directories are required.
+1. **A profile switch updates the live keyring entry** (or the token file when there is no working keyring). No file shuffling, no `%APPDATA%` redirection, and no per-profile home directories are required.
 2. **There is exactly one active slot.** Two accounts cannot be active simultaneously under one operating system user account. Parallel sessions require separate OS user accounts.
 
 `%APPDATA%/antigravity-usage/` is unrelated; it belongs to the third-party `antigravity-usage` package and is neither read nor modified by `agyp`.
@@ -59,6 +59,9 @@ src/
   browser.ts   routes OAuth authentication to a Chrome guest window
   render.ts    terminal output rendering
   args.ts      argument parsing, exit codes (`EXIT`) and the error classes that carry them
+  syspath.ts   absolute paths for helpers: PATH lookup over absolute entries only, Windows System32 tools
+  backup.ts    passphrase-encrypted backup format (scrypt + AES-256-GCM)
+  prompt.ts    hidden passphrase input from the terminal
 ```
 
 Dependency direction is strictly one-way: `index` → components, `vault`/`agy` → `keyring`. No component below `index.ts` prints output or decides policy.
@@ -84,7 +87,7 @@ Metadata is stored in `~/.agy-profiler/profiles.json` (mode 0600 in a 0700 direc
 }
 ```
 
-Reusing the keyring for the vault (rather than encrypting a file manually) eliminates DPAPI-vs-libsecret splits, key management overhead, and plaintext token storage on disk.
+Reusing the keyring for the vault (rather than encrypting a file manually) eliminates DPAPI-vs-libsecret splits and key management overhead. When the keyring refuses a write, `setSecret()` falls back to an owner-only file in `~/.agy-profiler/secrets/`, prints a warning once per run, and `agyp doctor` counts those files (`plaintextSecretCount()`); the next save with a working keyring moves the secret back and deletes the file.
 
 `fingerprint` represents `sha256(refresh_token)` truncated to 16 hexadecimal characters. It resolves which profile is currently live from a single keyring read, without retrieving secrets for every profile.
 
@@ -104,7 +107,7 @@ OAuth tokens rotate during usage. `agy` refreshes its access token during active
 2. Fingerprint the refresh token. If it matches a saved profile, update that profile's secret immediately without network calls.
 3. If no fingerprint matches, warn with the fingerprint prefix and leave the credential untouched. `agyp` no longer calls `refresh` + `userinfo` to identify it; that direct token use is exactly what the Antigravity terms prohibit.
 
-For a quota check, the caller already knows which profile is installed, so `persistLiveFor()` writes the live token back to that profile and updates its fingerprint even when the refresh token rotated. No identity lookup is needed. It refuses to save (CredentialError) when the live fingerprint now belongs to a different saved profile, which means another tool swapped the live slot during the check.
+For a quota check, the caller already knows which profile is installed, so `persistLiveFor()` writes the live token back to that profile. No identity lookup is needed. It refuses to save (CredentialError) when the live fingerprint now belongs to a different saved profile, which means another tool swapped the live slot during the check. For an inactive profile installed for the check, `checkProfileUsage()` first confirms that the live slot holds exactly the installed credential, then passes its fingerprint as `expectedPrint`: Google returns a refresh token only on the initial code exchange, not on a refresh, so a different token after the check is a different account (another tool or a `/login`), and it is not saved.
 
 A live credential that matches no profile is never overwritten: `requireKnownLive()` makes `use`, `run <account>`, `login`, `use best` and `run best` refuse with the `agyp adopt` command that saves it first.
 
@@ -134,7 +137,7 @@ Sign-in initiates a Google OAuth web page. By default, this opens in the system 
 
 Guest mode provides complete session isolation: a guest window shares no cookies with default profiles and leaves no residue upon exit. `--default-browser` bypasses the shim. If Chrome or Chromium is not detected, `agyp` emits a warning and falls back to default browser behavior.
 
-On Linux, browsers are detected via `which` in order: `google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser`. Chromium is fully supported because `--guest` is a standard Chromium flag, and standard Linux package managers place a wrapper on `PATH`. On macOS, `agyp` uses `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome` and shims the `open` command; if Chrome is absent, sign-in falls back to the default browser.
+On Linux, browsers are found by `findOnPath()` (absolute `PATH` entries only) in order: `google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser`. Chromium is fully supported because `--guest` is a standard Chromium flag, and standard Linux package managers place a wrapper on `PATH`. On macOS, `agyp` uses `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome` and shims the `open` command; if Chrome is absent, sign-in falls back to the default browser.
 
 Two known edge cases:
 - Non-standard browser install locations fall back to the default browser.
@@ -195,9 +198,10 @@ The quota path does not send an OAuth token to Google, call `oauth2.googleapis.c
 - **Omitted fraction**: proto3 JSON drops zero values, so a bucket with a future `reset_time` and no `remaining_fraction` is zero. A past or missing reset has no countdown.
 - **No per-model data**: the official command prints groups and buckets only. `agyp` therefore scores an account by its lowest live bucket across all groups (the binding constraint). The active account is kept while that score stays above the global reserve (`agyp min`, 5% default); it switches only when the score falls to the reserve or below.
 - **Group scope and trigger**: candidates are restricted to enabled profiles in the active profile's label group. A label ending in `-<number>` groups by the prefix (`TRIAL-1` → `TRIAL`); a label without that suffix selects from every profile. Selection runs only when `use best`/`run best` is invoked (or when the active profile is disabled); there is no background monitor, and a running `agy` blocks the switch. If no candidate is above the reserve, `use best` stays put and `run best` does not launch; both exit 3 and name the earliest reset.
-- **Cache**: the active profile uses a one-minute cache; other profiles use a five-minute cached snapshot (`ACTIVE_CACHE_MS`, `OTHERS_CACHE_MS` in `config.ts`; help and README quote `cachePhrase()`, and a test checks both). `--refresh` bypasses the cache, `--all` checks every profile live. A selection made on cached data reports the age of its oldest snapshot.
+- **Cache**: the active profile uses a one-minute cache; other profiles use a 30-minute cached snapshot (`ACTIVE_CACHE_MS`, `OTHERS_CACHE_MS` in `config.ts`; help and README quote `cachePhrase()`, and a test checks both). `--refresh` bypasses the cache, `--all` checks every profile live. A live check of every profile runs at most once per `ALL_CHECK_INTERVAL_MS` (30 min, recorded as `lastAllCheckAt` in `config.json`); inside that window `usage --all` warns and shows cached quota, because each check installs another account and Google may read frequent switching as rotation. A selection made on cached data reports the age of its oldest snapshot.
 - **Reset times**: `untilReset()` counts from the absolute `resetTime`, so cached snapshots do not show a stale countdown; `formatReset()` adds the local time with zone, and a reset in the past reads "reset passed".
 - **Temporary installs**: `agy usage` reads the single live credential, so checking an inactive profile installs its secret, runs the command, saves any rotated token back to that profile, and restores the previous live credential. The previous credential is also stored as keyring account `agy-profiler:_switch`; if the process is killed mid-check, the next command restores it before doing anything else.
+- **Risk acknowledgement**: every command that swaps the live credential (`use`, `run`, `login`, `refresh`, `disable`, and `usage` with an account, `--all` or `--refresh`) first calls `requireRiskAccepted()`: it passes once `riskAcceptedAt` is in `config.json` (set by `agyp accept-risk` or the first interactive prompt) or `AGYP_ACCEPT_RISK=1` is set, and otherwise refuses outside a terminal.
 - **Process gating**: a live check requires `agy` to be idle (or `--ignore-running-agy`), because `agy usage` itself can refresh and rewrite the keyring entry.
 - **Rendering**: quota groups and buckets are rendered directly. The official output has no plan name, prompt-credit totals, or per-model breakdown; `--models` is accepted for compatibility but has no new data to show.
 
@@ -221,14 +225,26 @@ Antigravity adds, renames, and retires models over time. The design guarantees r
 - **Usage tracking**: `agyp usage --json` and `agyp stats --json` provide programmatic access for external metrics collection or scheduled logging.
 - **Automation**: `list`, `status`, `usage`, and `stats` all support the `--json` flag for integration into custom scripts.
 
+## Backup and Restore
+
+`agyp backup <file>` collects `{createdAt, profiles, secrets}` and encrypts it with `backup.ts`: scrypt (N=2^17, r=8, p=1) derives a 256-bit key from the passphrase, AES-256-GCM encrypts the JSON, and the header (format, version, KDF parameters, cipher name and IV) is the additional authenticated data, so a changed header fails like a wrong passphrase. Decryption accepts only N between 2^14 and 2^18 with r=8 and p=1, so a crafted file cannot demand unbounded memory. The file is created with `wx` and mode 0600 and never overwrites an existing file. The passphrase is read without echo (`prompt.ts`), at least 12 characters, typed twice.
+
+`agyp restore <file>` validates every email and token blob, then for each account: skips it when another saved profile already holds that fingerprint; keeps a different credential already saved for the same email unless `--replace`; drops a label that another profile uses. It never writes the live slot.
+
+Both run under the vault lock.
+
+## Executables and Helpers
+
+Every helper starts by absolute path: `/usr/bin/security` on macOS, `/bin/ps` (or `/usr/bin/ps`), and on Windows `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe` and `%SystemRoot%\System32\tasklist.exe`. Tools without a fixed home (`agy`, `secret-tool`, Chrome on Linux) are found by `findOnPath()`, which ignores empty and relative `PATH` entries, so neither the current folder nor a relative entry can plant a binary. On Windows, a bare name would make libuv search the current folder first. Keyring service and account names with control characters are refused before any helper starts, and helper errors are built from stderr only, never from stdout, which can hold a secret.
+
 ## Distribution
 
 `npm run build:macos` uses Bun's `--compile` to emit two standalone Mach-O binaries: `dist/macos/agyp-darwin-arm64` and `dist/macos/agyp-darwin-x64`. Each is ad-hoc signed (`codesign --sign -`) and accompanied by a SHA-256 file. The binaries embed Bun's runtime; they still spawn the system `agy` binary and call the macOS `security` command for Keychain access.
 
-The `macOS binaries` GitHub workflow runs the same script on `macos-15`, runs `npm run test:integration` against both compiled binaries, uploads the artifacts, and attaches them to `v*` releases. It is packaging only: normal `npm` installs still run the compiled `dist/index.js` under Node.js.
+The `macOS binaries` GitHub workflow runs on `macos-15` with a read-only token: it checks that the tag matches `package.json`, runs `npm ci`, `npm audit --audit-level=high`, `npm audit signatures`, the typecheck and tests, builds both binaries (a failed `codesign` stops the build), runs `npm run test:integration`, runs the x64 binary under Rosetta, and on tags records a signed build-provenance attestation for both binaries (`actions/attest`). A separate publish job, the only one with `contents: write`, attaches them to the release. Every action is pinned to a commit SHA, and Dependabot proposes updates. It is packaging only: normal `npm` installs still run the compiled `dist/index.js` under Node.js.
 
 ## Testing Strategy
 
-The test suite (`npm test`) validates core business logic: argument parsing, target resolution, fingerprint generation, credential blob parsing, official `agy usage` JSON parsing, quota scoring/ranking, sticky selection, cache behavior, temporary switch restore, and output formatting. Keyring operations use a file fallback in tests; no Google network call is made. `test/setup.ts` points `AGYP_HOME` and `GEMINI_CLI_DATA_DIR` at a temporary folder for every test file, so no test can write the real `~/.agy-profiler` or the live `agy` token file.
+The test suite (`npm test`) validates core business logic: argument parsing, target resolution, fingerprint generation, credential blob parsing, official `agy usage` JSON parsing, quota scoring/ranking, sticky selection, cache behavior, temporary switch restore, and output formatting. Security tests cover the live credential at rest, probe attribution, helper paths and keyring argument checks (`test/security.test.ts`, `test/keyring_helpers.test.ts`), encrypted backup and restore (`test/backup.test.ts`), and the switching limits (`test/tos.test.ts`). Keyring operations use a file fallback in tests; no Google network call is made. `test/setup.ts` points `AGYP_HOME` and `GEMINI_CLI_DATA_DIR` at a temporary folder for every test file, so no test can write the real `~/.agy-profiler` or the live `agy` token file. It also sets `AGYP_ACCEPT_RISK=1`; `test/tos.test.ts` removes it to test the prompt.
 
 `npm run test:integration` runs `test/cli.integration.test.ts` after a build. It executes the built `dist/index.js` and, on macOS, the compiled binary for the host architecture with an isolated `HOME`; each must print the package version and complete `doctor`. Linux CI runs this after `npm run build`, and the macOS release workflow runs it after `npm run build:macos`.
