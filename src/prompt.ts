@@ -2,11 +2,15 @@
 import { createInterface } from 'node:readline/promises';
 import { UsageError } from './args.js';
 
-/** Ask a yes/no question on the terminal; false when nobody answers yes. */
-export async function confirm(question: string): Promise<boolean> {
-  const rl = createInterface({ input: process.stdin, output: process.stderr });
+/** Ask a yes/no question on the terminal; false unless the answer is yes. EOF (Ctrl-D) is a no. */
+export async function confirm(question: string, input: NodeJS.ReadableStream = process.stdin): Promise<boolean> {
+  const rl = createInterface({ input, output: process.stderr });
   try {
-    return /^y(es)?$/i.test((await rl.question(`${question} [y/N] `)).trim());
+    const answer = await new Promise<string>((resolve) => {
+      rl.once('close', () => resolve(''));
+      rl.question(`${question} [y/N] `).then(resolve, () => resolve(''));
+    });
+    return /^y(es)?$/i.test(answer.trim());
   } finally {
     rl.close();
   }
