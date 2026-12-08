@@ -86,14 +86,30 @@ export function readLiveRaw(): string | null {
   return null;
 }
 
+/**
+ * Install a credential in agy's live slot. When the keyring holds it (and agy is not
+ * forced to file storage) no plaintext copy stays on disk: agy reads the keyring
+ * first, and a token file left by an older agyp is removed. The file is written only
+ * as the fallback agy itself uses. Callers verify with readLiveRaw().
+ */
 export function writeLive(raw: string): void {
   parseBlob(raw); // refuse to install anything agy could not read back
+  let inKeyring = false;
   try {
     keyring.set(AGY_SERVICE, AGY_ACCOUNT, raw);
+    inKeyring = true;
   } catch {
-    // Keyring unavailable; file fallback will be written
+    // Keyring unavailable; the file fallback is written below
   }
   const tokenPath = liveTokenFilePath();
+  if (inKeyring && !forceFileStorage()) {
+    try {
+      rmSync(tokenPath, { force: true });
+    } catch {
+      // A stale copy we cannot remove; doctor reports it
+    }
+    return;
+  }
   try {
     writeFileAtomic(tokenPath, raw);
   } catch {
