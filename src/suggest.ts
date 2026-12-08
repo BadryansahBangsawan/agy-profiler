@@ -82,6 +82,7 @@ export const ALL_COMMAND_NAMES: string[] = [
   'status', 'info', 'st', 'whoami', 'current',
   'label', 'rename', 'tag', 'alias', 'name',
   'min',
+  'manual', 'log',
   'backup', 'restore', 'accept-risk',
   'remove', 'rm', 'delete', 'del', 'unlink', 'purge',
   'doctor', 'check', 'health', 'diag', 'diagnose',
