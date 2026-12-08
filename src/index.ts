@@ -25,6 +25,7 @@ import { bold, cyan, dim, formatAge, formatReset, green, humanDuration, red, ren
 import { cmdOverview } from './overview.js';
 import { cachedSnapshot, cmdStats, findHealthiestProfile, printActiveProfile, recordUsageSnapshot, removeUsageSnapshot, type HealthiestProfileResult } from './stats.js';
 import { ALL_COMMAND_NAMES, COMMAND_ALIASES, findBestMatch, formatSuggestion, renamedCommand } from './suggest.js';
+import { appendSwitch, readSwitchLog, type SwitchTrigger } from './switchlog.js';
 import { usageScore, type Snapshot } from './usage.js';
 import {
   PENDING_ACCOUNT, SWITCH_BACKUP_ACCOUNT, VAULT_SERVICE, activeEmail, delSecret, fingerprint,
@@ -43,6 +44,23 @@ function warn(message: string): void {
 
 function info(message: string): void {
   console.error(dim(message));
+}
+
+/** Percent of a quota fraction, for the switch log. */
+const percent = (fraction: number | undefined) => (fraction === undefined ? undefined : Math.round(fraction * 100));
+
+/** Record a real change of the live account. The log is a record, so a write failure only warns. */
+function logSwitch(
+  from: string | null | undefined,
+  to: string,
+  trigger: SwitchTrigger,
+  scores: { fromScore?: number; toScore?: number } = {},
+): void {
+  try {
+    appendSwitch({ from: from ?? undefined, to, trigger, ...scores });
+  } catch (err) {
+    warn(`could not write the switch log: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 /**
@@ -244,6 +262,7 @@ async function cmdLogin(
   requireKnownLive(index);
 
   const previous = agy.readLiveRaw();
+  const previousEmail = activeEmail(index);
   if (previous) {
     setSecret(PENDING_ACCOUNT, previous); // crash-safe: recoverPending() puts it back
     agy.clearLive();
@@ -296,6 +315,7 @@ async function cmdLogin(
     }
     saveIndex({ ...index, active: existing?.disabled ? activeEmail(index) ?? undefined : email });
     delSecret(PENDING_ACCOUNT);
+    if (!existing?.disabled) logSwitch(previousEmail, email, 'login');
     console.log(`${green(existing ? 're-authenticated' : 'added')} ${bold(email)}${finalLabel ? dim(` (${finalLabel})`) : ''}`);
   } catch (err) {
     // The sign-in worked but saving did not (bad label, collision, I/O).
@@ -348,7 +368,9 @@ async function cmdUse(target: string, guard: Guard): Promise<void> {
   }
   const profile = resolve(index, target);
   requireKnownLive(index);
+  const from = activeEmail(index);
   saveIndex(install(index, profile));
+  logSwitch(from, profile.email, 'use');
   console.log(`${green('active')} ${bold(profile.email)}`);
 }
 
@@ -372,8 +394,10 @@ async function cmdRun(
       requireIdle(guard);
       const profile = resolve(index, target);
       requireKnownLive(index);
+      const from = activeEmail(index);
       index = install(index, profile);
       saveIndex(index);
+      logSwitch(from, profile.email, 'run');
       info(`running as ${profile.email}`);
     } else {
       const active = activeEmail(index);
@@ -727,7 +751,9 @@ async function cmdAutoUse(guard: Guard, refresh: boolean): Promise<void> {
   const { profile, healthiest, cachedAgeMs } = selected;
   const latest = loadIndex();
   requireIdle(guard);
+  const from = activeEmail(latest);
   saveIndex(install(latest, savedProfile(latest, profile.email)));
+  logSwitch(from, profile.email, 'use-best', { toScore: percent(healthiest.agentPool?.fraction) });
   printActiveProfile(profile, healthiest, cachedAgeMs);
 }
 
@@ -741,6 +767,7 @@ async function cmdAvailability(target: string, disabled: boolean, guard: Guard):
   }
   let next = upsert(index, { ...savedProfile(index, email), disabled });
   let activated: string | undefined;
+  let replacementFraction: number | undefined;
   if (disabled && activeEmail(index) === email) {
     requireIdle(guard);
     if (!next.profiles.some((p) => !p.disabled)) {
@@ -765,8 +792,10 @@ async function cmdAvailability(target: string, disabled: boolean, guard: Guard):
     next = upsert(index, { ...savedProfile(index, email), disabled });
     next = install(next, savedProfile(next, replacement.profile.email));
     activated = replacement.profile.email;
+    replacementFraction = replacement.healthiest.agentPool?.fraction;
   }
   saveIndex(next);
+  if (activated) logSwitch(email, activated, 'disable', { toScore: percent(replacementFraction) });
   console.log(`${disabled ? 'disabled' : 'enabled'} ${email}`);
   if (activated) console.log(`active ${activated}`);
 }
@@ -820,7 +849,9 @@ async function cmdAutoRun(
     const { profile, healthiest, cachedAgeMs } = selected;
     const latest = loadIndex();
     requireIdle(guard);
+    const from = activeEmail(latest);
     saveIndex(install(latest, savedProfile(latest, profile.email)));
+    logSwitch(from, profile.email, 'run-best', { toScore: percent(healthiest.agentPool?.fraction) });
     printActiveProfile(profile, healthiest, cachedAgeMs);
   });
   return launchAndSyncBack(agyArgs, defaultBrowser);
@@ -1220,6 +1251,32 @@ export function cmdLabel(target: string, newLabel: string | undefined, clear: bo
   }
 }
 
+/** The last 20 account switches, with labels where the account is still saved. */
+function cmdLog(json: boolean): void {
+  const entries = readSwitchLog().slice(-20);
+  if (json) {
+    console.log(JSON.stringify(entries, null, 2));
+    return;
+  }
+  if (entries.length === 0) {
+    console.log(dim('no account switches recorded yet'));
+    return;
+  }
+  const index = loadIndex();
+  const name = (email: string | undefined) =>
+    email ? (index.profiles.find((profile) => profile.email === email)?.label ?? email) : 'none';
+  const stamp = new Intl.DateTimeFormat('en-GB', {
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  });
+  for (const entry of entries) {
+    const scores =
+      entry.fromScore !== undefined || entry.toScore !== undefined
+        ? dim(`  (${entry.fromScore ?? '?'}% -> ${entry.toScore ?? '?'}%)`)
+        : '';
+    console.log(`${stamp.format(Date.parse(entry.at))}  ${entry.trigger.padEnd(8)}  ${name(entry.from)} -> ${name(entry.to)}${scores}`);
+  }
+}
+
 function cmdMin(value?: string): void {
   if (value === undefined) {
     const { minRemaining } = loadConfig();
@@ -1387,6 +1444,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       return locked('label', () => cmdLabel(target, positional[1], flags.has('clear')));
     case 'min':
       return readOnly(() => cmdMin(target));
+    case 'log':
+      return readOnly(() => cmdLog(json));
     case 'backup':
       if (!target) throw new UsageError('backup: where to? Name a new file: agyp backup <file>');
       return locked('backup', () => cmdBackup(target));
