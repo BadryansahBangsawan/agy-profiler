@@ -11,12 +11,13 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { pathToFileURL } from 'node:url';
 import * as agy from './agy.js';
-import { UserError, parseArgs } from './args.js';
+import { CredentialError, EXIT, UserError, parseArgs } from './args.js';
 import { guestBrowserEnv } from './browser.js';
 import { describeDiff, loadCatalog, parseAgyModels, removeCatalog, trackCatalog } from './catalog.js';
 import { configPath, loadConfig, parseMinRemaining, saveConfig } from './config.js';
 import { COMMAND_HELP, HELP } from './help.js';
 import * as keyring from './keyring.js';
+import { tryLock, withLock } from './lock.js';
 import { bold, cyan, dim, green, humanDuration, red, renderSnapshot, spinner, yellow } from './render.js';
 import { cmdSpinner } from './spinner.js';
 import { cachedSnapshot, cmdStats, findHealthiestProfile, printActiveProfile, recordUsageSnapshot, removeUsageSnapshot, type HealthiestProfileResult } from './stats.js';
@@ -315,34 +316,49 @@ async function cmdRun(
   force: boolean,
   defaultBrowser: boolean,
   agyArgs: string[],
+  retry: string,
 ): Promise<never> {
-  const stop = spinner('syncing credential');
-  let index: VaultIndex;
-  try {
-    index = await syncBack(loadIndex());
-  } finally {
-    stop();
-  }
-  if (target) {
-    requireIdle(force);
-    const profile = resolve(index, target);
-    index = install(index, profile);
-    saveIndex(index);
-    info(`running as ${profile.email}`);
-  } else {
-    const active = activeEmail(index);
-    if (active) requireEnabled(resolve(index, active));
-  }
+  await withLock('run', retry, async () => {
+    recoverPending();
+    const stop = spinner('syncing credential');
+    let index: VaultIndex;
+    try {
+      index = await syncBack(loadIndex());
+    } finally {
+      stop();
+    }
+    if (target) {
+      requireIdle(force);
+      const profile = resolve(index, target);
+      index = install(index, profile);
+      saveIndex(index);
+      info(`running as ${profile.email}`);
+    } else {
+      const active = activeEmail(index);
+      if (active) requireEnabled(resolve(index, active));
+    }
+  });
+  return launchAndSyncBack(agyArgs, defaultBrowser);
+}
 
-  // If agy decides it needs a fresh sign-in mid-session, that page gets the same
-  // guest window as `login` for the same reason.
+/**
+ * Start agy attached to this terminal (the vault lock is not held while it runs), then save
+ * the token it may have refreshed into the profile that owns it, and exit with agy's code.
+ * If agy needs a fresh sign-in mid-session, that page gets the same guest window as `login`.
+ */
+async function launchAndSyncBack(agyArgs: string[], defaultBrowser: boolean): Promise<never> {
   const code = agy.launchAgy(agyArgs, defaultBrowser ? undefined : (guestBrowserEnv() ?? undefined));
-  // agy refreshes (or replaces) its token while running; capture that before exit.
+  const release = tryLock('run: save the session token');
+  if (!release) {
+    warn('another agyp command is running, so the token agy used was not saved now; the next agyp switch saves it first.');
+    process.exit(code);
+  }
   const stopBack = spinner('syncing profile updates');
   try {
     saveIndex(await syncBack(loadIndex()));
   } finally {
     stopBack();
+    release();
   }
   process.exit(code);
 }
@@ -365,15 +381,24 @@ interface CheckUsageOptions {
 function persistLiveFor(index: VaultIndex, email: string, markActive: boolean): VaultIndex {
   const live = agy.readLiveRaw();
   if (!live) return index;
+
+  let print: string;
+  try {
+    print = fingerprint(agy.parseBlob(live).token.refresh_token);
+  } catch {
+    throw new CredentialError(`agy's credential became unreadable while checking ${email}; nothing was saved. Check: agyp doctor`);
+  }
+  // The live slot must still hold this account (or its rotated token). If it now holds
+  // another saved account, something switched underneath us: saving it here would cross tokens.
+  const holder = index.profiles.find((profile) => profile.fingerprint === print);
+  if (holder && holder.email !== email) {
+    throw new CredentialError(
+      `the live agy account changed to ${holder.email} while checking ${email}; nothing was saved. ` +
+        'Another tool may be switching accounts. Check: agyp status',
+    );
+  }
   setSecret(email, live);
 
-  let blob: agy.AgyBlob;
-  try {
-    blob = agy.parseBlob(live);
-  } catch {
-    return index;
-  }
-  const print = fingerprint(blob.token.refresh_token);
   const saved = index.profiles.find((profile) => profile.email === email);
   if (!saved) return index;
   return {
@@ -407,8 +432,8 @@ async function checkProfileUsage(
 
   if (isActive) {
     const snapshot = await snapshotFor(profile);
-    recordUsageSnapshot(snapshot);
     saveIndex(persistLiveFor(loadIndex(), profile.email, true));
+    recordUsageSnapshot(snapshot);
     return snapshot;
   }
 
@@ -428,6 +453,17 @@ async function checkProfileUsage(
   const original = agy.readLiveRaw();
   if (original) setSecret(SWITCH_BACKUP_ACCOUNT, original);
 
+  const putBack = (): boolean => {
+    if (!original) {
+      agy.clearLive();
+      return true;
+    }
+    if (!restoreLive(original)) return false;
+    delSecret(SWITCH_BACKUP_ACCOUNT);
+    return true;
+  };
+  // Ctrl+C or a closed pane must not leave the probed account active until the next agyp run.
+  const stopGuard = onInterrupt(putBack);
   try {
     agy.writeLive(raw);
     const snapshot = await snapshotFor(profile);
@@ -435,15 +471,31 @@ async function checkProfileUsage(
     recordUsageSnapshot(snapshot);
     return snapshot;
   } finally {
-    if (original) {
-      if (!restoreLive(original)) {
-        throw new UserError('could not restore the previous live credential; backup kept in `_switch`');
-      }
-      delSecret(SWITCH_BACKUP_ACCOUNT);
-    } else {
-      agy.clearLive();
+    stopGuard();
+    if (!putBack()) {
+      throw new CredentialError('could not restore the previous live credential; it is kept in the `_switch` backup. Run: agyp doctor');
     }
   }
+}
+
+/** Run `restore` and exit when the user interrupts; returns the function that removes the guard. */
+function onInterrupt(restore: () => boolean): () => void {
+  const codes: [NodeJS.Signals, number][] = [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]];
+  const handlers = codes.map(([signal, code]) => {
+    const handler = () => {
+      try {
+        restore();
+      } catch {
+        // `_switch` still holds the original; the next agyp command restores it.
+      }
+      process.exit(code);
+    };
+    process.on(signal, handler);
+    return [signal, handler] as const;
+  });
+  return () => {
+    for (const [signal, handler] of handlers) process.off(signal, handler);
+  };
 }
 
 interface SelectionOptions {
@@ -462,12 +514,19 @@ function labelGroup(label?: string): string | null {
 
 /** Raised when every candidate in the active label group is at or below the reserve. */
 class NoUsableProfileError extends UserError {
+  override readonly exitCode: number = EXIT.noUsableAccount;
   constructor(
     readonly group: string | null,
     readonly minRemaining: number,
     readonly snapshots: Snapshot[],
+    message = noUsableMessage(group, minRemaining, snapshots),
   ) {
-    super(noUsableMessage(group, minRemaining, snapshots));
+    super(message);
+  }
+
+  /** The same refusal for `run best`, which must say that agy was not started. */
+  notLaunched(): NoUsableProfileError {
+    return new NoUsableProfileError(this.group, this.minRemaining, this.snapshots, `${this.message}; agy not launched`);
   }
 }
 
@@ -667,40 +726,35 @@ async function cmdAutoRun(
   refresh: boolean,
   defaultBrowser: boolean,
   agyArgs: string[],
+  retry: string,
 ): Promise<never> {
-  const stopSync = spinner('syncing credential');
-  let index: VaultIndex;
-  try {
-    index = await syncBack(loadIndex());
-    saveIndex(index);
-  } finally {
-    stopSync();
-  }
+  await withLock('run best', retry, async () => {
+    recoverPending();
+    const stopSync = spinner('syncing credential');
+    let index: VaultIndex;
+    try {
+      index = await syncBack(loadIndex());
+      saveIndex(index);
+    } finally {
+      stopSync();
+    }
 
-  requireKnownLive(index);
-  requireIdle(force);
-  let selected: { profile: ProfileMeta; healthiest: HealthiestProfileResult };
-  try {
-    selected = await resolveHealthiestProfile(index, { force, sticky: true, refresh });
-  } catch (err) {
-    if (err instanceof NoUsableProfileError) throw new UserError(`${err.message}; agy not launched`);
-    throw err;
-  }
-  const { profile, healthiest } = selected;
-  const latest = loadIndex();
-  requireIdle(force);
-  index = install(latest, savedProfile(latest, profile.email));
-  saveIndex(index);
-  printActiveProfile(profile, healthiest);
-
-  const code = agy.launchAgy(agyArgs, defaultBrowser ? undefined : (guestBrowserEnv() ?? undefined));
-  const stopBack = spinner('syncing profile updates');
-  try {
-    saveIndex(await syncBack(loadIndex()));
-  } finally {
-    stopBack();
-  }
-  process.exit(code);
+    requireKnownLive(index);
+    requireIdle(force);
+    let selected: { profile: ProfileMeta; healthiest: HealthiestProfileResult };
+    try {
+      selected = await resolveHealthiestProfile(index, { force, sticky: true, refresh });
+    } catch (err) {
+      if (err instanceof NoUsableProfileError) throw err.notLaunched();
+      throw err;
+    }
+    const { profile, healthiest } = selected;
+    const latest = loadIndex();
+    requireIdle(force);
+    saveIndex(install(latest, savedProfile(latest, profile.email)));
+    printActiveProfile(profile, healthiest);
+  });
+  return launchAndSyncBack(agyArgs, defaultBrowser);
 }
 
 async function cmdUsage(
@@ -1049,60 +1103,67 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   const email = options.get('email');
   const target = positional[0];
 
-  if (command !== 'doctor' && primaryCommand !== 'doctor') recoverPending();
+  const retry = retryCommand(argv);
+  const locked = <T>(name: string, fn: () => Promise<T> | T) =>
+    withLock(name, retry, () => {
+      recoverPending();
+      return fn();
+    });
+  // Read-only commands repair an interrupted swap only when no other agyp command owns it.
+  const readOnly = <T>(fn: () => Promise<T> | T, recover = true) => {
+    if (recover) recoverIfIdle();
+    return fn();
+  };
 
   switch (primaryCommand) {
     case 'adopt':
-      return cmdAdopt(label, email);
+      return locked('adopt', () => cmdAdopt(label, email));
     case 'login':
-      return cmdLogin(label, email, force, defaultBrowser, passthrough);
+      return locked('login', () => cmdLogin(label, email, force, defaultBrowser, passthrough));
     case 'list':
-      return cmdList(json);
+      return readOnly(() => cmdList(json));
     case 'enable':
     case 'disable':
       if (!target) throw new UserError(`${primaryCommand}: which profile? \`agyp list\` to see them`);
-      return cmdAvailability(target, primaryCommand === 'disable', force);
+      return locked(primaryCommand, () => cmdAvailability(target, primaryCommand === 'disable', force));
     case 'refresh':
-      return cmdRefresh(target, force);
+      return locked('refresh', () => cmdRefresh(target, force));
     case 'use':
-      if (flags.has('auto') || flags.has('best') || target === 'auto' || target === 'best') return cmdAutoUse(force, refresh);
+      if (flags.has('auto') || flags.has('best') || target === 'auto' || target === 'best') {
+        return locked('use best', () => cmdAutoUse(force, refresh));
+      }
       if (!target) throw new UserError('use: which profile? `agyp list` to see them');
-      return cmdUse(target, force);
+      return locked('use', () => cmdUse(target, force));
     case 'run':
       if (flags.has('auto') || flags.has('best') || target === 'auto' || target === 'best') {
-        return cmdAutoRun(force, refresh, defaultBrowser, passthrough);
+        return cmdAutoRun(force, refresh, defaultBrowser, passthrough, retry);
       }
-      return cmdRun(target, force, defaultBrowser, passthrough);
+      return cmdRun(target, force, defaultBrowser, passthrough, retry);
     case 'auto':
-      if (target === 'run') return cmdAutoRun(force, refresh, defaultBrowser, passthrough);
-      return cmdAutoUse(force, refresh);
+      if (target === 'run') return cmdAutoRun(force, refresh, defaultBrowser, passthrough, retry);
+      return locked('use best', () => cmdAutoUse(force, refresh));
     case 'autorun':
-      return cmdAutoRun(force, refresh, defaultBrowser, passthrough);
+      return cmdAutoRun(force, refresh, defaultBrowser, passthrough, retry);
     case 'usage':
-      return cmdUsage(
-        flags.has('all') ? undefined : target,
-        json,
-        flags.has('models'),
-        force,
-        refresh,
-        flags.has('all'),
+      return locked('usage', () =>
+        cmdUsage(flags.has('all') ? undefined : target, json, flags.has('models'), force, refresh, flags.has('all')),
       );
     case 'update':
-      return cmdUpdate(flags.has('check'), force);
+      return readOnly(() => cmdUpdate(flags.has('check'), force));
     case 'status':
-      return cmdStatus(json);
+      return readOnly(() => cmdStatus(json));
     case 'label':
       if (!target) throw new UserError('label: which profile? `agyp list` to see them');
-      return cmdLabel(target, positional[1], flags.has('clear'));
+      return locked('label', () => cmdLabel(target, positional[1], flags.has('clear')));
     case 'min':
-      return cmdMin(target);
+      return readOnly(() => cmdMin(target));
     case 'remove':
       if (!target) throw new UserError('remove: which profile?');
-      return cmdRemove(target);
+      return locked('remove', () => cmdRemove(target));
     case 'doctor':
-      return cmdDoctor();
+      return readOnly(() => cmdDoctor(), false);
     case 'stats':
-      return cmdStats(json, flags.has('reset') || flags.has('clear'));
+      return readOnly(() => cmdStats(json, flags.has('reset') || flags.has('clear')));
     case 'spinner':
       return cmdSpinner(target);
     default: {
@@ -1111,6 +1172,23 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       throw new UserError(`unknown command "${command}"${suggestion}. Run \`agyp help\` to view commands.`);
     }
   }
+}
+
+/** Repair an interrupted swap or login, unless another agyp command owns the backups right now. */
+function recoverIfIdle(): void {
+  const release = tryLock('crash recovery');
+  if (!release) return;
+  try {
+    recoverPending();
+  } finally {
+    release();
+  }
+}
+
+/** The command line to repeat after a refusal: same arguments, without `--force`. */
+export function retryCommand(argv: string[]): string {
+  const quote = (arg: string) => (/^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'"'"'`)}'`);
+  return ['agyp', ...argv.filter((arg) => arg !== '--force').map(quote)].join(' ');
 }
 
 if (

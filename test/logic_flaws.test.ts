@@ -1,0 +1,141 @@
+/**
+ * Regression tests for the logic flaws fixed in 0.6.0. Each test failed on 0.5.1.
+ * Fake keyring (file store) and fake agy (`snapshotFor`, `launchAgy`, process list); the
+ * real keyring and the real agy are never touched.
+ */
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as agy from '../src/agy.js';
+import { main } from '../src/index.js';
+import * as keyring from '../src/keyring.js';
+import type { Snapshot } from '../src/usage.js';
+import * as vault from '../src/vault.js';
+
+const emails = ['a@example.com', 'b@example.com', 'c@example.com'];
+const blob = (email: string) => JSON.stringify({ token: { refresh_token: email, access_token: 'old' }, extra: 1 });
+const quota = (email: string, fraction = 0, resetTime?: string): Snapshot => ({
+  email,
+  models: [],
+  quotaGroups: [
+    {
+      displayName: 'Quota',
+      buckets: [
+        {
+          bucketId: 'weekly',
+          displayName: 'Weekly',
+          window: 'weekly',
+          remainingFraction: fraction,
+          ...(resetTime ? { resetTime, timeUntilResetMs: Date.parse(resetTime) - Date.now() } : {}),
+        },
+      ],
+    },
+  ],
+});
+
+let home: string;
+
+function seed(labels: (string | undefined)[] = [undefined, undefined, undefined]): void {
+  vault.saveIndex({
+    version: 1,
+    profiles: emails.map((email, i) => ({
+      email,
+      addedAt: '',
+      fingerprint: vault.fingerprint(email),
+      ...(labels[i] ? { label: labels[i] } : {}),
+    })),
+  });
+  for (const email of emails) vault.setSecret(email, blob(email));
+  agy.writeLive(blob(emails[0]!));
+}
+
+const printed = () => vi.mocked(console.log).mock.calls.map(([line]) => String(line)).join('\n');
+const warned = () => vi.mocked(console.error).mock.calls.map(([line]) => String(line)).join('\n');
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), 'agyp-flaws-'));
+  vi.stubEnv('AGYP_HOME', home);
+  vi.stubEnv('GEMINI_CLI_DATA_DIR', home);
+  vi.stubEnv('AGY_CLI_FORCE_FILE_TOKEN_STORAGE', '1');
+  vi.stubEnv('NO_COLOR', '1');
+  vi.spyOn(keyring, 'get').mockReturnValue(null);
+  vi.spyOn(keyring, 'set').mockImplementation(() => { throw new Error('test file store'); });
+  vi.spyOn(keyring, 'del').mockImplementation(() => { throw new Error('test file store'); });
+  vi.spyOn(agy, 'agyRunning').mockReturnValue(false);
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  seed();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  rmSync(home, { recursive: true, force: true });
+});
+
+describe('quota checks that install another account temporarily', () => {
+  it('never saves one account token under another when a second agyp runs mid-check', async () => {
+    seed(['PRO-1', 'PRO-2', 'PRO-3']);
+    vi.spyOn(vault, 'snapshotFor').mockImplementation(async ({ email }) => {
+      // The owner runs `agyp status` in another pane while `use best` probes b@.
+      if (email === emails[1]) await main(['status']);
+      return quota(email, email === emails[0] ? 0 : 0.5);
+    });
+
+    await main(['use', 'best', '--refresh']).catch(() => {});
+
+    expect(vault.getSecret(emails[1]!)).toBe(blob(emails[1]!));
+    expect(vault.getSecret(emails[0]!)).toBe(blob(emails[0]!));
+  });
+
+  it('refuses a second switching command while one is in progress, with the command to retry', async () => {
+    seed(['PRO-1', 'PRO-2', 'PRO-3']);
+    let second: unknown;
+    vi.spyOn(vault, 'snapshotFor').mockImplementation(async ({ email }) => {
+      if (email === emails[1]) second = await main(['use', '3']).catch((err: unknown) => err);
+      return quota(email, email === emails[0] ? 0 : 0.5);
+    });
+
+    await main(['use', 'best', '--refresh']);
+
+    expect(second).toBeInstanceOf(Error);
+    expect(String(second)).toMatch(/another agyp command is running/);
+    expect(String(second)).toContain('then run: agyp use 3');
+    expect(vault.activeEmail(vault.loadIndex())).toBe(emails[1]);
+  });
+
+  it('does not save or record a probe when another tool swapped the live account mid-check', async () => {
+    seed(['PRO-1', 'PRO-2', 'PRO-3']);
+    vi.spyOn(vault, 'snapshotFor').mockImplementation(async ({ email }) => {
+      // OneBridge's `onebridge agy` (no shared lock) installs c@ while agyp probes b@.
+      if (email === emails[1]) agy.writeLive(blob(emails[2]!));
+      return quota(email, email === emails[0] ? 0 : 0.5);
+    });
+
+    await main(['use', 'best', '--refresh']).catch(() => {});
+
+    expect(vault.getSecret(emails[1]!)).toBe(blob(emails[1]!));
+    expect(vault.getSecret(emails[2]!)).toBe(blob(emails[2]!));
+    expect(vault.activeEmail(vault.loadIndex())).not.toBe(emails[1]);
+  });
+
+  it('puts the original account back as soon as Ctrl+C arrives during a probe', async () => {
+    seed(['PRO-1', 'PRO-2', 'PRO-3']);
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    let liveAfterSignal: string | null = null;
+    vi.spyOn(vault, 'snapshotFor').mockImplementation(async ({ email }) => {
+      if (email === emails[1]) {
+        process.emit('SIGINT');
+        liveAfterSignal = agy.readLiveRaw();
+      }
+      return quota(email, email === emails[0] ? 0 : 0.5);
+    });
+
+    await main(['use', 'best', '--refresh']).catch(() => {});
+
+    expect(liveAfterSignal).toBe(blob(emails[0]!));
+    expect(exit).toHaveBeenCalledWith(130);
+  });
+});
