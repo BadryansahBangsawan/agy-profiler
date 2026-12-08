@@ -105,3 +105,36 @@ describe('the live credential at rest', () => {
     expect(agy.readLiveRaw()).toBe(blob(emails[2]!));
   });
 });
+
+describe('quota checks never save an unknown account under the probed profile', () => {
+  it('keeps the probed profile secret when an unsaved account lands in the live slot mid-check', async () => {
+    fileStore();
+    seed();
+    vi.spyOn(vault, 'snapshotFor').mockImplementation(async ({ email }) => {
+      // Another tool signs a fourth, never-saved account into agy while agyp probes b@.
+      if (email === emails[1]) agy.writeLive(blob('unsaved@example.com'));
+      return quota(email, email === emails[0] ? 0 : 0.5);
+    });
+
+    await main(['use', 'best', '--refresh']).catch(() => {});
+
+    expect(vault.getSecret(emails[1]!)).toBe(blob(emails[1]!));
+    expect(vault.loadIndex().profiles.find((p) => p.email === emails[1])?.fingerprint).toBe(vault.fingerprint(emails[1]!));
+  });
+
+  it('does not attribute the live slot to the probed profile when installing it silently failed', async () => {
+    fileStore();
+    seed();
+    agy.writeLive(blob('unsaved@example.com'));
+    const realWriteLive = agy.writeLive;
+    vi.spyOn(agy, 'writeLive').mockImplementation((raw) => {
+      if (raw === blob(emails[1]!)) return; // the install of b@ did not take
+      realWriteLive(raw);
+    });
+    vi.spyOn(vault, 'snapshotFor').mockImplementation(async ({ email }) => quota(email, 0.5));
+
+    await main(['usage', 'PRO-2', '--refresh']).catch(() => {});
+
+    expect(vault.getSecret(emails[1]!)).toBe(blob(emails[1]!));
+  });
+});
