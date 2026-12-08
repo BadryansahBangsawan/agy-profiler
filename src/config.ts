@@ -12,9 +12,16 @@ import { vaultDir } from './vault.js';
 
 export const DEFAULT_MIN_REMAINING = 5;
 
-/** How long a cached quota snapshot counts as fresh. Help and README quote `cachePhrase()`. */
+/**
+ * How long a cached quota snapshot counts as fresh. Help and README quote `cachePhrase()`.
+ * An account that is not active only loses quota while it is used, so its snapshot stays
+ * right for long; a long cache means fewer temporary installs that look like rotation.
+ */
 export const ACTIVE_CACHE_MS = 60_000;
-export const OTHERS_CACHE_MS = 5 * 60_000;
+export const OTHERS_CACHE_MS = 30 * 60_000;
+
+/** Least time between two live checks of every account (`usage --all` / `usage --refresh`). */
+export const ALL_CHECK_INTERVAL_MS = 30 * 60_000;
 
 export function cachePhrase(): string {
   return `the active account ${ACTIVE_CACHE_MS / 60_000} min, others ${OTHERS_CACHE_MS / 60_000} min`;
@@ -22,6 +29,10 @@ export function cachePhrase(): string {
 
 export interface Config {
   minRemaining: number;
+  /** When the owner accepted the account-switching risk (see README "Terms and risk"). */
+  riskAcceptedAt?: string;
+  /** When every account was last checked live. */
+  lastAllCheckAt?: string;
 }
 
 export function configPath(): string {
@@ -33,13 +44,20 @@ function isValidPercent(value: unknown): value is number {
 }
 
 export function loadConfig(): Config {
+  let raw: Partial<Config> = {};
   try {
-    const raw = JSON.parse(readFileSync(configPath(), 'utf8')) as Partial<Config>;
-    if (isValidPercent(raw.minRemaining)) return { minRemaining: raw.minRemaining };
+    raw = JSON.parse(readFileSync(configPath(), 'utf8')) as Partial<Config>;
   } catch {
-    // Missing or unreadable config keeps the default.
+    // Missing or unreadable config keeps the defaults.
   }
-  return { minRemaining: DEFAULT_MIN_REMAINING };
+  const time = (value: unknown) => (typeof value === 'string' && !Number.isNaN(Date.parse(value)) ? value : undefined);
+  const riskAcceptedAt = time(raw.riskAcceptedAt);
+  const lastAllCheckAt = time(raw.lastAllCheckAt);
+  return {
+    minRemaining: isValidPercent(raw.minRemaining) ? raw.minRemaining : DEFAULT_MIN_REMAINING,
+    ...(riskAcceptedAt ? { riskAcceptedAt } : {}),
+    ...(lastAllCheckAt ? { lastAllCheckAt } : {}),
+  };
 }
 
 export function saveConfig(config: Config): void {

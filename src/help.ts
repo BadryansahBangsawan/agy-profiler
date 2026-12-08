@@ -32,6 +32,7 @@ ${bold('LESS OFTEN')}
   agyp run [account]       Start agy as an account, without auto-pick
   agyp refresh [account]   Let agy refresh an account's token (through agy usage)
   agyp update              Update agy and report model changes
+  agyp accept-risk         Read the terms risk of switching; asked once before the first switch
 
   <account> is a label, a list number, an email or the start of one.
   Quota cache: ${cachePhrase()}; --refresh skips it. --json works on
@@ -85,8 +86,9 @@ export const COMMAND_HELP: Record<string, string> = {
 
   Default: the active account live, the others from the cache. Quota cache:
   ${cachePhrase()}. Naming an account checks it live. --all checks every account live by installing each
-  one briefly and putting the active one back (slow; it rotates the credential, so use it
-  sparingly). While agy runs, usage shows cached data only.`,
+  one briefly and putting the active one back (slow; it rotates the credential, so it runs
+  at most once per 30 min; --refresh without an account does the same). While agy runs,
+  usage shows cached data only.`,
 
   adopt: `${bold('agyp adopt')} - Save the account agy is signed in to now
 
