@@ -347,6 +347,16 @@ describe('rule 4: no switch when', () => {
     expect(active()).toBe(B);
   });
 
+  it('a blocked launch never waits for a live agy usage', async () => {
+    writeFileSync(join(home, 'settings.json'), JSON.stringify({ useG1Credits: true }));
+    vi.mocked(vault.snapshotFor).mockImplementation(async ({ email }) => quota(email, 0.02));
+
+    await main(['run']);
+
+    expect(vault.snapshotFor).not.toHaveBeenCalled();
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
   it('a useG1Credits that is not true at the top level does not block', async () => {
     writeFileSync(join(home, 'settings.json'), JSON.stringify({ nested: { useG1Credits: true }, useG1Credits: 'yes' }));
     cache(0.04, [quota(B, 0.6)]);
