@@ -401,11 +401,14 @@ interface CheckUsageOptions {
 }
 
 /**
- * Save the live credential into a profile we know owned it. This is how a
- * refresh-token rotation is captured without calling userinfo: the caller just
- * ran `agy usage` while that profile was the only installed account.
+ * Save the live credential into a profile we know owned it: the caller just ran
+ * `agy usage` while that profile was the only installed account, so this keeps the
+ * access token agy refreshed. `expectedPrint` is the fingerprint of the credential the
+ * caller installed for a temporary check; any other refresh token in the live slot
+ * then belongs to someone else (Google returns no new refresh token on refresh), so it
+ * is never saved under this profile.
  */
-function persistLiveFor(index: VaultIndex, email: string, markActive: boolean): VaultIndex {
+function persistLiveFor(index: VaultIndex, email: string, markActive: boolean, expectedPrint?: string): VaultIndex {
   const live = agy.readLiveRaw();
   if (!live) return index;
 
@@ -421,6 +424,12 @@ function persistLiveFor(index: VaultIndex, email: string, markActive: boolean): 
   if (holder && holder.email !== email) {
     throw new CredentialError(
       `the live agy account changed to ${holder.email} while checking ${email}; nothing was saved. ` +
+        'Another tool may be switching accounts. Check: agyp status',
+    );
+  }
+  if (expectedPrint !== undefined && print !== expectedPrint) {
+    throw new CredentialError(
+      `the live agy credential changed to an account agyp has not saved while checking ${email}; nothing was saved. ` +
         'Another tool may be switching accounts. Check: agyp status',
     );
   }
@@ -506,8 +515,11 @@ async function checkProfileUsage(
   const stopGuard = onInterrupt(putBack);
   try {
     agy.writeLive(raw);
+    if (agy.readLiveRaw() !== raw) {
+      throw new CredentialError(`could not install ${profile.email} for the quota check; nothing was saved. Check the keyring: agyp doctor`);
+    }
     const snapshot = await snapshotFor(profile);
-    saveIndex(persistLiveFor(loadIndex(), profile.email, false));
+    saveIndex(persistLiveFor(loadIndex(), profile.email, false, fingerprint(agy.parseBlob(raw).token.refresh_token)));
     recordUsageSnapshot(snapshot);
     return snapshot;
   } finally {
