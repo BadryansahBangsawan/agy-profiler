@@ -9,6 +9,7 @@
  * which is why callers cache the result.
  */
 import { runAgyQuiet } from './agy.js';
+import { untilReset } from './render.js';
 
 export interface ModelQuota {
   label: string;
@@ -191,7 +192,7 @@ export interface UsageScore {
  * The binding bucket across every group. A group without a fraction is
  * unmetered and does not constrain the score.
  */
-export function usageScore(snapshot: Snapshot): UsageScore | undefined {
+export function usageScore(snapshot: Snapshot, now = Date.now()): UsageScore | undefined {
   let worst: { fraction: number; bucket: QuotaBucket; group: QuotaGroup } | undefined;
 
   for (const group of snapshot.quotaGroups ?? []) {
@@ -207,7 +208,9 @@ export function usageScore(snapshot: Snapshot): UsageScore | undefined {
     const model = snapshot.models.find((entry) => entry.groupName === worst?.group.displayName);
     return {
       fraction: worst.fraction,
-      resetMs: worst.bucket.timeUntilResetMs ?? model?.timeUntilResetMs,
+      resetMs:
+        untilReset(worst.bucket.resetTime, worst.bucket.timeUntilResetMs, now) ??
+        untilReset(model?.resetTime, model?.timeUntilResetMs, now),
       window: worst.bucket.window,
       group: worst.group.displayName,
     };
@@ -219,7 +222,7 @@ export function usageScore(snapshot: Snapshot): UsageScore | undefined {
     const min = models.reduce((a, b) => ((a.remainingPercentage ?? 1) <= (b.remainingPercentage ?? 1) ? a : b));
     return {
       fraction: min.remainingPercentage ?? 0,
-      resetMs: min.timeUntilResetMs,
+      resetMs: untilReset(min.resetTime, min.timeUntilResetMs, now),
       group: min.groupName,
     };
   }

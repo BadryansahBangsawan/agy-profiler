@@ -10,6 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as agy from '../src/agy.js';
 import { main } from '../src/index.js';
 import * as keyring from '../src/keyring.js';
+import { renderSnapshot } from '../src/render.js';
+import { recordUsageSnapshots } from '../src/stats.js';
 import type { Snapshot } from '../src/usage.js';
 import * as vault from '../src/vault.js';
 
@@ -156,5 +158,62 @@ describe('an unsaved live credential', () => {
     expect(String(err)).toContain('agyp adopt <label> --email <address>');
     expect(agy.readLiveRaw()).toBe(unsaved);
     expect(launch).not.toHaveBeenCalled();
+  });
+});
+
+describe('quota read from the cache', () => {
+  const t0 = Date.parse('2026-12-08T00:00:00Z');
+  const at = (ms: number) => new Date(t0 + ms).toISOString();
+  const H = 3_600_000;
+
+  beforeEach(() => {
+    vi.stubEnv('TZ', 'Asia/Jayapura');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(t0);
+    seed(['TRIAL-1', 'TRIAL-2', 'PRO-1']);
+  });
+
+  it('counts the reset down from its real time, shown in local time with the zone', async () => {
+    recordUsageSnapshots([quota(emails[1]!, 0, at(3 * H))], new Date(t0));
+    vi.setSystemTime(t0 + 4 * 60_000);
+    vi.spyOn(vault, 'snapshotFor').mockImplementation(async ({ email }) => quota(email, 0, at(5 * H)));
+
+    await main(['use', 'best']).catch(() => {});
+
+    const out = printed() + warned();
+    expect(out).toContain('2h 56m');
+    expect(out).not.toContain('3h 0m');
+    expect(out).toMatch(/12:00 GMT\+9/);
+  });
+
+  it('says a switch was decided on cached quota, and how old it was', async () => {
+    recordUsageSnapshots([quota(emails[1]!, 0.5)], new Date(t0));
+    vi.setSystemTime(t0 + 4 * 60_000);
+    vi.spyOn(vault, 'snapshotFor').mockImplementation(async ({ email }) => quota(email, 0, at(5 * H)));
+
+    await main(['use', 'best']);
+
+    expect(vault.activeEmail(vault.loadIndex())).toBe(emails[1]);
+    expect(printed()).toMatch(/from cache, 4m old/);
+    expect(printed()).toContain('--refresh');
+  });
+
+  it('labels the stats recommendation with the age of its data', async () => {
+    recordUsageSnapshots([quota(emails[1]!, 0.5)], new Date(t0));
+    vi.setSystemTime(t0 + 2 * H);
+
+    await main(['stats']);
+
+    expect(printed()).toMatch(/2h 0m old/);
+  });
+
+  it('never counts down to a reset that already passed', () => {
+    const stale = quota(emails[1]!, 0.2, at(1 * H));
+    vi.setSystemTime(t0 + 2 * H);
+
+    const out = renderSnapshot(stale);
+
+    expect(out).not.toMatch(/resets in/);
+    expect(out).toContain('reset passed');
   });
 });

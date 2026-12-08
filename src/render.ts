@@ -73,8 +73,40 @@ export function spinner(text: string): SpinnerController {
  * first use, a countdown at 100% capacity is static noise.
  */
 export function resetLabel(fraction: number | undefined, ms: number | undefined): string {
-  if (!ms || (fraction !== undefined && fraction >= 1)) return '';
-  return dim(`resets in ${humanDuration(ms)}`);
+  if (ms === undefined || (fraction !== undefined && fraction >= 1)) return '';
+  return dim(formatReset(ms));
+}
+
+/**
+ * Time left until a reset, from the absolute reset time when we have it. A cached snapshot's
+ * `timeUntilResetMs` was measured when it was fetched and grows stale; the reset time does not.
+ */
+export function untilReset(resetTime: string | undefined, fallbackMs: number | undefined, now = Date.now()): number | undefined {
+  const at = resetTime ? Date.parse(resetTime) : NaN;
+  return Number.isFinite(at) ? at - now : fallbackMs;
+}
+
+/** A wall-clock time in the machine's time zone, with the zone: "Tue 8 Dec, 12:00 GMT+9". */
+export function localTime(epochMs: number): string {
+  return new Intl.DateTimeFormat('en-GB', {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+    timeZoneName: 'short',
+  }).format(epochMs);
+}
+
+/** "resets in 2h 5m (Tue 8 Dec, 12:00 GMT+9)", or "reset passed" once the time is behind us. */
+export function formatReset(ms: number, now = Date.now()): string {
+  return ms <= 0 ? 'reset passed' : `resets in ${humanDuration(ms)} (${localTime(now + ms)})`;
+}
+
+/** How old cached data is: "4m old", "2h 0m old". */
+export function formatAge(ms: number): string {
+  return `${humanDuration(Math.max(ms, 1))} old`;
 }
 
 export function humanDuration(ms: number): string {
@@ -118,7 +150,7 @@ export function renderSnapshot(snapshot: Snapshot, showModels = false, disabled 
         }
         const gauge = fraction === undefined ? dim('─'.repeat(20)) : bar(fraction);
         const pct = fraction === undefined ? dim('   n/a') : `${(fraction * 100).toFixed(0).padStart(4)}%`;
-        const reset = resetLabel(fraction, bucket.timeUntilResetMs);
+        const reset = resetLabel(fraction, untilReset(bucket.resetTime, bucket.timeUntilResetMs));
         const flag = bucket.remainingFraction !== undefined && bucket.remainingFraction <= 0 ? red(' EXHAUSTED') : '';
         lines.push(`    ${name.padEnd(32)} ${gauge} ${pct}  ${reset}${flag}`);
       }
@@ -135,7 +167,7 @@ export function renderSnapshot(snapshot: Snapshot, showModels = false, disabled 
         const fraction = model.remainingPercentage;
         const gauge = fraction === undefined ? dim('─'.repeat(20)) : bar(fraction);
         const pct = fraction === undefined ? dim('   n/a') : `${(fraction * 100).toFixed(0).padStart(4)}%`;
-        const reset = resetLabel(fraction, model.timeUntilResetMs);
+        const reset = resetLabel(fraction, untilReset(model.resetTime, model.timeUntilResetMs));
         const flag = model.isExhausted ? red(' EXHAUSTED') : '';
         lines.push(`    ${name.padEnd(32)} ${gauge} ${pct}  ${reset}${flag}`);
       }
@@ -148,7 +180,7 @@ export function renderSnapshot(snapshot: Snapshot, showModels = false, disabled 
         const fraction = model.remainingPercentage;
         const gauge = fraction === undefined ? dim('─'.repeat(20)) : bar(fraction);
         const pct = fraction === undefined ? dim('   n/a') : `${(fraction * 100).toFixed(0).padStart(4)}%`;
-        const reset = resetLabel(fraction, model.timeUntilResetMs);
+        const reset = resetLabel(fraction, untilReset(model.resetTime, model.timeUntilResetMs));
         const flag = model.isExhausted ? red(' EXHAUSTED') : '';
         lines.push(`    ${name.padEnd(32)} ${gauge} ${pct}  ${reset}${flag}`);
       }
@@ -166,7 +198,7 @@ export function renderSnapshot(snapshot: Snapshot, showModels = false, disabled 
     const fraction = model.remainingPercentage;
     const gauge = fraction === undefined ? dim('─'.repeat(20)) : bar(fraction);
     const pct = fraction === undefined ? dim('   n/a') : `${(fraction * 100).toFixed(0).padStart(4)}%`;
-    const reset = resetLabel(fraction, model.timeUntilResetMs);
+    const reset = resetLabel(fraction, untilReset(model.resetTime, model.timeUntilResetMs));
     const flag = model.isExhausted ? red(' EXHAUSTED') : '';
     lines.push(`  ${name.padEnd(34)} ${gauge} ${pct}  ${reset}${flag}`);
   }

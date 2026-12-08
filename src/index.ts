@@ -18,7 +18,7 @@ import { configPath, loadConfig, parseMinRemaining, saveConfig } from './config.
 import { COMMAND_HELP, HELP } from './help.js';
 import * as keyring from './keyring.js';
 import { tryLock, withLock } from './lock.js';
-import { bold, cyan, dim, green, humanDuration, red, renderSnapshot, spinner, yellow } from './render.js';
+import { bold, cyan, dim, formatAge, formatReset, green, red, renderSnapshot, spinner, yellow } from './render.js';
 import { cmdSpinner } from './spinner.js';
 import { cachedSnapshot, cmdStats, findHealthiestProfile, printActiveProfile, recordUsageSnapshot, removeUsageSnapshot, type HealthiestProfileResult } from './stats.js';
 import { ALL_COMMAND_NAMES, COMMAND_ALIASES, findBestMatch, formatSuggestion } from './suggest.js';
@@ -416,18 +416,31 @@ function persistLiveFor(index: VaultIndex, email: string, markActive: boolean): 
  * the previous live credential is kept in `_switch` so an interrupted process
  * can restore it on the next command.
  */
+/** A snapshot, and its age when it came from the cache instead of a live `agy usage`. */
+type CheckedSnapshot = Snapshot & { cachedAgeMs?: number };
+
+/** Age of the oldest cached snapshot in a decision, or undefined when every one was live. */
+function oldestCacheAge(snapshots: CheckedSnapshot[]): number | undefined {
+  const ages = snapshots.map((snapshot) => snapshot.cachedAgeMs).filter((age): age is number => age !== undefined);
+  return ages.length > 0 ? Math.max(...ages) : undefined;
+}
+
+function cacheNote(ageMs: number | undefined): string {
+  return ageMs === undefined ? '' : ` (quota from cache, ${formatAge(ageMs)}; add --refresh for live data)`;
+}
+
 async function checkProfileUsage(
   index: VaultIndex,
   profile: ProfileMeta,
   opts: CheckUsageOptions,
-): Promise<Snapshot> {
+): Promise<CheckedSnapshot> {
   const active = activeEmail(index);
   const isActive = active === profile.email;
 
   if (opts.allowCache !== false && !opts.refresh) {
     const cached = cachedSnapshot(profile.email, opts.maxAgeMs ?? USAGE_TTL_MS);
     if (cached && getSecret(profile.email) && (!isActive || (usageScore(cached.snapshot)?.fraction ?? 0) > 0)) {
-      return cached.snapshot;
+      return { ...cached.snapshot, cachedAgeMs: cached.ageMs };
     }
   }
 
@@ -533,22 +546,22 @@ class NoUsableProfileError extends UserError {
   }
 }
 
-function noUsableMessage(group: string | null, minRemaining: number, snapshots: Snapshot[]): string {
+function noUsableMessage(group: string | null, minRemaining: number, snapshots: CheckedSnapshot[]): string {
   const scope = group ? `${group} ` : '';
   let earliest: { email: string; ms: number } | undefined;
   for (const snapshot of snapshots) {
     const reset = usageScore(snapshot)?.resetMs;
-    if (reset === undefined) continue;
+    if (reset === undefined || reset <= 0) continue;
     if (!earliest || reset < earliest.ms) earliest = { email: snapshot.email, ms: reset };
   }
-  const reset = earliest ? `; earliest reset ${earliest.email} in ${humanDuration(earliest.ms)}` : '';
-  return `no ${scope}account above ${minRemaining}% remaining${reset}`;
+  const reset = earliest ? `; earliest: ${earliest.email} ${formatReset(earliest.ms)}` : '';
+  return `no ${scope}account above ${minRemaining}% remaining${reset}${cacheNote(oldestCacheAge(snapshots))}`;
 }
 
 async function resolveHealthiestProfile(
   index: VaultIndex,
   opts: SelectionOptions,
-): Promise<{ profile: ProfileMeta; healthiest: HealthiestProfileResult }> {
+): Promise<Selection> {
   if (index.profiles.length === 0) {
     throw new UserError('no profiles found. Run `agyp adopt` or `agyp login`.');
   }
@@ -564,9 +577,9 @@ async function resolveHealthiestProfile(
   if (!pool.length) throw new UserError(`no enabled profiles in group ${group}. Run \`agyp enable <target>\` first.`);
   const { minRemaining } = loadConfig();
   const minFraction = minRemaining / 100;
-  const snapshots: Snapshot[] = [];
+  const snapshots: CheckedSnapshot[] = [];
   const seen = new Set<string>();
-  const add = (snapshot: Snapshot) => {
+  const add = (snapshot: CheckedSnapshot) => {
     if (seen.has(snapshot.email)) return;
     snapshots.push(snapshot);
     seen.add(snapshot.email);
@@ -585,7 +598,7 @@ async function resolveHealthiestProfile(
       // Sticky: keep the current account while its lowest bucket stays above the reserve.
       if (opts.sticky && (usageScore(snapshot)?.fraction ?? 0) > minFraction) {
         const healthiest = findHealthiestProfile(snapshots, active, true);
-        if (healthiest) return { profile: activeProfile, healthiest };
+        if (healthiest) return { profile: activeProfile, healthiest, cachedAgeMs: oldestCacheAge(snapshots) };
       }
     } catch (err) {
       warn(`could not read quota for ${activeProfile.email}: ${err instanceof Error ? err.message : String(err)}`);
@@ -619,7 +632,14 @@ async function resolveHealthiestProfile(
   if (!usable.length) throw new NoUsableProfileError(group, minRemaining, snapshots);
   const healthiest = findHealthiestProfile(usable, active, opts.sticky);
   if (!healthiest) throw new UserError('no healthy profile found');
-  return { profile: savedProfile(index, healthiest.email), healthiest };
+  return { profile: savedProfile(index, healthiest.email), healthiest, cachedAgeMs: oldestCacheAge(snapshots) };
+}
+
+interface Selection {
+  profile: ProfileMeta;
+  healthiest: HealthiestProfileResult;
+  /** Set when the decision used cached quota: the age of the oldest snapshot involved. */
+  cachedAgeMs?: number;
 }
 
 function savedProfile(index: VaultIndex, email: string): ProfileMeta {
@@ -650,7 +670,7 @@ async function cmdAutoUse(force: boolean, refresh: boolean): Promise<void> {
   }
   requireKnownLive(index);
 
-  let selected: { profile: ProfileMeta; healthiest: HealthiestProfileResult };
+  let selected: Selection;
   try {
     selected = await resolveHealthiestProfile(index, { force, sticky: true, refresh });
   } catch (err) {
@@ -660,11 +680,11 @@ async function cmdAutoUse(force: boolean, refresh: boolean): Promise<void> {
     }
     throw err;
   }
-  const { profile, healthiest } = selected;
+  const { profile, healthiest, cachedAgeMs } = selected;
   const latest = loadIndex();
   requireIdle(force);
   saveIndex(install(latest, savedProfile(latest, profile.email)));
-  printActiveProfile(profile, healthiest);
+  printActiveProfile(profile, healthiest, cachedAgeMs);
 }
 
 async function cmdAvailability(target: string, disabled: boolean, force: boolean): Promise<void> {
@@ -746,18 +766,18 @@ async function cmdAutoRun(
 
     requireKnownLive(index);
     requireIdle(force);
-    let selected: { profile: ProfileMeta; healthiest: HealthiestProfileResult };
+    let selected: Selection;
     try {
       selected = await resolveHealthiestProfile(index, { force, sticky: true, refresh });
     } catch (err) {
       if (err instanceof NoUsableProfileError) throw err.notLaunched();
       throw err;
     }
-    const { profile, healthiest } = selected;
+    const { profile, healthiest, cachedAgeMs } = selected;
     const latest = loadIndex();
     requireIdle(force);
     saveIndex(install(latest, savedProfile(latest, profile.email)));
-    printActiveProfile(profile, healthiest);
+    printActiveProfile(profile, healthiest, cachedAgeMs);
   });
   return launchAndSyncBack(agyArgs, defaultBrowser);
 }
@@ -789,7 +809,7 @@ async function cmdUsage(
     for (const profile of targets) {
       const disabled = Boolean(profile.disabled);
       try {
-        let snapshot: Snapshot;
+        let snapshot: CheckedSnapshot;
         let cached = false;
         const live = liveFor(profile);
         const cacheOnly = live && running && !force && !refresh;
@@ -802,7 +822,7 @@ async function cmdUsage(
             if (!json) console.log(`${bold(profile.email)}${disabled ? dim(' [disabled]') : ''}\n  ${red(reason)}`);
             continue;
           }
-          snapshot = hit.snapshot;
+          snapshot = { ...hit.snapshot, cachedAgeMs: hit.ageMs };
           cached = true;
         } else if (live) {
           snapshot = await checkProfileUsage(index, profile, {
@@ -819,18 +839,25 @@ async function cmdUsage(
             if (!json) console.log(`${bold(profile.email)}${disabled ? dim(' [disabled]') : ''}\n  ${red(reason)}`);
             continue;
           }
-          snapshot = hit.snapshot;
+          snapshot = { ...hit.snapshot, cachedAgeMs: hit.ageMs };
           cached = true;
         }
 
-        if (!cached && snapshot.fetchedAt) {
-          const fetched = Date.parse(snapshot.fetchedAt);
-          if (Number.isFinite(fetched) && Date.now() - fetched > 5_000) cached = true;
+        const { cachedAgeMs, ...plain } = snapshot;
+        let ageMs = cachedAgeMs;
+        if (plain.fetchedAt) {
+          const fetched = Date.parse(plain.fetchedAt);
+          if (Number.isFinite(fetched) && Date.now() - fetched > 5_000) {
+            cached = true;
+            ageMs ??= Date.now() - fetched;
+          }
         }
+        if (ageMs !== undefined) cached = true;
+        snapshot = plain;
 
         snapshots.push({ ...snapshot, disabled, ...(cached ? { cached: true } : {}) });
         if (!json) {
-          if (cached) console.log(dim(`${profile.email} (cached)`));
+          if (cached) console.log(dim(`${profile.email} (cached${ageMs !== undefined ? `, ${formatAge(ageMs)}` : ''})`));
           console.log(renderSnapshot(snapshot, showModels, disabled) + '\n');
         }
       } catch (err) {

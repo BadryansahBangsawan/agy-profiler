@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadConfig } from './config.js';
 import { usageScore, type ModelQuota, type Snapshot } from './usage.js';
-import { bar, bold, cyan, dim, green, humanDuration, red, yellow } from './render.js';
+import { bar, bold, cyan, dim, formatAge, formatReset, green, red, yellow } from './render.js';
 import { getSecret, loadIndex, vaultDir } from './vault.js';
 
 export interface UsageCacheFile {
@@ -352,19 +352,28 @@ export function cmdStats(json: boolean, reset: boolean): void {
     const why = pool
       ? `${pool.name} ${Math.round(pool.fraction * 100)}%${pool.fraction < 1 && pool.window ? ` ${pool.window}` : ''}, the pool agy uses`
       : `${avgQuotaPercentage}% average capacity`;
-    console.log(`  ${green('●')} ${bold(email)} ${dim(`(${why})`)}`);
+    const fetched = Date.parse(cache.fetchedAt[email] ?? cache.lastUpdated);
+    const age = Number.isFinite(fetched) ? `; data ${formatAge(Date.now() - fetched)}, refresh with: agyp usage` : '';
+    console.log(`  ${green('●')} ${bold(email)} ${dim(`(${why}${age})`)}`);
   }
 }
 
-export function printActiveProfile(profile: { email: string; label?: string }, healthiest: HealthiestProfileResult): void {
+export function printActiveProfile(
+  profile: { email: string; label?: string },
+  healthiest: HealthiestProfileResult,
+  cachedAgeMs?: number,
+): void {
   const labelStr = profile.label ? cyan(` (${profile.label})`) : '';
   const pct = (f: number) => `${Math.round(f * 100)}%`;
   const pool = healthiest.agentPool;
   const poolStr = pool
     ? `${pool.name} ${pct(pool.fraction)}` +
       (pool.fraction < 1 && pool.window ? ` ${pool.window}` : '') +
-      (pool.fraction < 1 && pool.timeUntilResetMs ? `, resets in ${humanDuration(pool.timeUntilResetMs)}` : '')
+      (pool.fraction < 1 && pool.timeUntilResetMs !== undefined ? `, ${formatReset(pool.timeUntilResetMs)}` : '')
     : `${healthiest.avgQuotaPercentage}% capacity`;
   const metricsStr = dim(`[${poolStr} · others ${pct(healthiest.otherFraction)}]`);
   console.log(`${green('active')} ${bold(profile.email)}${labelStr} ${metricsStr}`);
+  if (cachedAgeMs !== undefined) {
+    console.log(dim(`  decided on quota from cache, ${formatAge(cachedAgeMs)}; add --refresh for live data`));
+  }
 }
