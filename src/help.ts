@@ -129,9 +129,11 @@ export const COMMAND_HELP: Record<string, string> = {
 
   remove: `${bold('agyp remove')} - Delete a saved account and its stored credential
 
-  agyp remove <account>
+  agyp remove <account> [--yes]
 
-  Removing the active account leaves agy signed in to it until you switch.`,
+  Asks before deleting, because it cannot be undone. --yes
+  skips the question and is required outside a terminal. Removing the active account
+  leaves agy signed in to it until you switch.`,
 
   min: `${bold('agyp min')} - Show or set the auto-switch reserve
 

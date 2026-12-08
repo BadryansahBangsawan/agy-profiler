@@ -181,3 +181,26 @@ describe('plaintext fallbacks are visible', () => {
     expect(out).toContain(agy.liveTokenFilePath());
   });
 });
+
+describe('destructive commands confirm', () => {
+  it('remove refuses without a terminal or --yes and keeps the account', async () => {
+    fileStore();
+    seed();
+
+    const err = await main(['remove', 'PRO-2']).catch((e: unknown) => e);
+
+    expect(String(err)).toContain('agyp remove PRO-2 --yes');
+    expect(vault.getSecret(emails[1]!)).toBe(blob(emails[1]!));
+    expect(vault.loadIndex().profiles.map((p) => p.email)).toContain(emails[1]);
+  });
+
+  it('remove --yes deletes the account and its credential', async () => {
+    fileStore();
+    seed();
+
+    await main(['remove', 'PRO-2', '--yes']);
+
+    expect(vault.getSecret(emails[1]!)).toBeNull();
+    expect(vault.loadIndex().profiles.map((p) => p.email)).not.toContain(emails[1]);
+  });
+});
