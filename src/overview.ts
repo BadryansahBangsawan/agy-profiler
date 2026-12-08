@@ -32,6 +32,11 @@ export interface NextStepInput {
    * auto-switch may pick, so `use best` would refuse. `other`: an account in another group.
    */
   manualOnly?: { other?: string };
+  /**
+   * Set while automatic switching is frozen (agy reported a ToS violation or suspension), so
+   * `use best` would refuse. account: the frozen one; other: an account to pick by hand.
+   */
+  frozen?: { account: string; other?: string };
 }
 
 /** The single next command for the current state, as one line. */
@@ -48,6 +53,13 @@ export function nextStep(s: NextStepInput): string {
     return s.running > 0
       ? `quota of ${s.active} is not known yet. ${closeFirst}agyp usage`
       : `check the quota of ${s.active}: agyp usage`;
+  }
+  if (s.frozen) {
+    const frozen = `automatic switching is frozen (${s.frozen.account} reported a terms violation or suspension); after checking that account: agyp accept-risk`;
+    if (s.activeFraction > s.reservePercent / 100) return `nothing to do: start agy as usual. Note: ${frozen}`;
+    if (!s.frozen.other) return `${s.active} is out of quota and ${frozen}`;
+    const close = s.running > 0 ? `close agy (${s.running} running), then run: ` : '';
+    return `${s.active} is out of quota and ${frozen}. Or pick one by hand: ${close}agyp use ${s.frozen.other}`;
   }
   if (s.activeFraction <= s.reservePercent / 100) {
     if (s.manualOnly) {
@@ -77,7 +89,7 @@ export function cmdOverview(): void {
   const activeAddress = activeEmail(index);
   const active = index.profiles.find((p) => p.email === activeAddress);
   const cache = loadUsageCache();
-  const { minRemaining } = loadConfig();
+  const { minRemaining, autoSwitchFrozen } = loadConfig();
   const running = agy.agyRunning() ? agy.runningAgy().length || 1 : 0;
   const now = Date.now();
 
@@ -105,6 +117,17 @@ export function cmdOverview(): void {
     if (!active?.manual || pool.some((p) => p.email !== active.email)) return undefined;
     const other = otherWithQuota();
     return { other: other ? name(other) : undefined };
+  };
+  const frozen = (): NextStepInput['frozen'] => {
+    if (!autoSwitchFrozen || !active) return undefined;
+    const account = index.profiles.find((p) => p.email === autoSwitchFrozen.email);
+    const candidates = enabled.filter((p) => p.email !== active.email && p.email !== autoSwitchFrozen.email);
+    const other =
+      candidates
+        .map((profile) => ({ profile, fraction: known(profile.email)?.score?.fraction }))
+        .filter((entry): entry is { profile: ProfileMeta; fraction: number } => entry.fraction !== undefined && entry.fraction > reserve)
+        .sort((a, b) => b.fraction - a.fraction)[0]?.profile ?? candidates.find((profile) => !known(profile.email)?.score);
+    return { account: account ? name(account) : autoSwitchFrozen.email, other: other ? name(other) : undefined };
   };
   const groupOut = (): NextStepInput['groupOut'] => {
     if (!active) return undefined;
@@ -167,6 +190,7 @@ export function cmdOverview(): void {
       running,
       groupOut: groupOut(),
       manualOnly: manualOnly(),
+      frozen: frozen(),
     })}`,
   );
 }
