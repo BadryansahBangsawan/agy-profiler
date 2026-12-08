@@ -88,7 +88,8 @@ describe('bare agyp', () => {
 
   it('when the whole group is out of quota: names the earliest reset and a manual pick in another group, not the switch that would refuse', async () => {
     seed();
-    const later = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+    // +30 s keeps the rendered minutes stable however long the test takes to reach the render.
+    const later = (hours: number) => new Date(Date.now() + hours * 3_600_000 + 30_000).toISOString();
     const empty = (email: string, resetTime: string): Snapshot => ({
       email,
       models: [],
@@ -99,7 +100,7 @@ describe('bare agyp', () => {
     await main([]);
 
     expect(nextLine()).not.toContain('agyp use best');
-    expect(nextLine()).toMatch(/^next: every PRO account is at or under the 5% reserve; earliest: PRO-2 resets in 2h 59m/);
+    expect(nextLine()).toMatch(/^next: every PRO account is at or under the 5% reserve; earliest: PRO-2 resets in 3h 0m /);
     expect(nextLine()).toMatch(/Wait for it, or switch group by hand: agyp use TRIAL-1$/);
   });
 
