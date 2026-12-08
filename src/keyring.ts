@@ -1,8 +1,10 @@
 /**
  * Cross-platform OS keyring access.
  *
- * Every secret this tool touches lives in the OS keyring, including both the live `agy`
- * credential and our saved profiles. Nothing secret is ever written to disk.
+ * Every secret this tool touches lives in the OS keyring when one is available: the live
+ * `agy` credential and our saved profiles. Secrets reach the helper programs on stdin,
+ * never in argv or the environment, and every helper is started by absolute path.
+ * Without a keyring, callers fall back to owner-only files (see vault.ts and agy.ts).
  *
  * The (service, account) -> backend mapping matches how `agy` (Go, via
  * zalando/go-keyring) stores its own credential, so we can read and write the
@@ -13,6 +15,7 @@
  *   macOS    Keychain generic password, -s service -a account
  */
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process';
+import { findOnPath, powershellPath, SECURITY_PATH } from './syspath.js';
 
 export class KeyringError extends Error {}
 
@@ -81,7 +84,8 @@ export function winTarget(service: string, account: string): string {
 }
 
 function fail(what: string, r: SpawnSyncReturns<string>): never {
-  const detail = (r.stderr || r.stdout || r.error?.message || '').trim();
+  // Never stdout: on a read it is the secret, and a helper may echo its input.
+  const detail = (r.stderr || r.error?.message || '').trim();
   throw new KeyringError(`${what}: ${detail || `exit ${r.status}`}`);
 }
 
@@ -89,7 +93,7 @@ function fail(what: string, r: SpawnSyncReturns<string>): never {
 // handful of these per run. Swap for a native module only if that ever matters.
 function ps(action: 'read' | 'write' | 'delete', target: string, account: string, secret?: string) {
   return spawnSync(
-    'powershell.exe',
+    powershellPath(),
     ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', PS_SCRIPT],
     {
       input: secret === undefined ? '' : Buffer.from(secret, 'utf8').toString('base64'),
@@ -105,15 +109,29 @@ function run(cmd: string, args: string[], input?: string) {
   return spawnSync(cmd, args, { input, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
 }
 
+function secretTool(): string {
+  const path = findOnPath('secret-tool');
+  if (!path) throw missingBackend('secret-tool');
+  return path;
+}
+
+/** A newline in a name would start a new command in the line-based `security -i` input. */
+function checkNames(service: string, account: string): void {
+  if (/[\u0000-\u001f\u007f]/.test(service + account)) {
+    throw new KeyringError('keyring service and account names must not contain control characters');
+  }
+}
+
 function missingBackend(cmd: string): KeyringError {
   const hint =
     cmd === 'secret-tool'
       ? 'install libsecret-tools (Debian/Ubuntu: apt install libsecret-tools, Fedora: dnf install libsecret) and make sure a keyring daemon (gnome-keyring / kwallet) is running'
-      : `${cmd} not found on PATH`;
+      : `${cmd} could not be started`;
   return new KeyringError(`keyring backend unavailable: ${hint}`);
 }
 
 export function get(service: string, account: string): string | null {
+  checkNames(service, account);
   if (process.platform === 'win32') {
     const r = ps('read', winTarget(service, account), account);
     if (r.status !== 0) fail('credential read failed', r);
@@ -121,12 +139,12 @@ export function get(service: string, account: string): string | null {
     return out === 'NULL' ? null : Buffer.from(out, 'base64').toString('utf8');
   }
   if (process.platform === 'darwin') {
-    const r = run('security', ['find-generic-password', '-s', service, '-a', account, '-w']);
+    const r = run(SECURITY_PATH, ['find-generic-password', '-s', service, '-a', account, '-w']);
     if (r.error) throw missingBackend('security');
     if (r.status !== 0) return null; // 44 = not found
     return decodeGoKeyring(r.stdout.replace(/\n$/, ''));
   }
-  const r = run('secret-tool', ['lookup', 'service', service, 'username', account]);
+  const r = run(secretTool(), ['lookup', 'service', service, 'username', account]);
   if (r.error) throw missingBackend('secret-tool');
   if (r.status !== 0) {
     const err = (r.stderr || '').trim();
@@ -137,6 +155,7 @@ export function get(service: string, account: string): string | null {
 }
 
 export function set(service: string, account: string, secret: string): void {
+  checkNames(service, account);
   if (secret.includes('\n')) throw new KeyringError('secret must be single-line');
   if (process.platform === 'win32') {
     const r = ps('write', winTarget(service, account), account, secret);
@@ -147,13 +166,13 @@ export function set(service: string, account: string, secret: string): void {
     // Same as go-keyring (what agy uses): hex-encode and feed `security -i` over
     // stdin, so the secret never shows up in `ps` and needs no quoting.
     const hex = GO_KEYRING_HEX + Buffer.from(secret, 'utf8').toString('hex');
-    const r = run('security', ['-i'], `add-generic-password -U -s ${shQuote(service)} -a ${shQuote(account)} -w ${hex}\n`);
+    const r = run(SECURITY_PATH, ['-i'], `add-generic-password -U -s ${shQuote(service)} -a ${shQuote(account)} -w ${hex}\n`);
     if (r.error) throw missingBackend('security');
     if (r.status !== 0) fail('keychain write failed', r);
     return;
   }
   const r = run(
-    'secret-tool',
+    secretTool(),
     ['store', '--label', `${service}:${account}`, 'service', service, 'username', account],
     `${secret}\n`,
   );
@@ -176,16 +195,20 @@ function shQuote(s: string): string {
 }
 
 export function del(service: string, account: string): void {
+  checkNames(service, account);
   if (process.platform === 'win32') {
     const r = ps('delete', winTarget(service, account), account);
     if (r.status !== 0) fail('credential delete failed', r);
     return;
   }
   if (process.platform === 'darwin') {
-    run('security', ['delete-generic-password', '-s', service, '-a', account]);
+    const r = run(SECURITY_PATH, ['delete-generic-password', '-s', service, '-a', account]);
+    if (r.error) throw missingBackend('security');
+    // 44: the item was already gone. Anything else left the secret in the keychain.
+    if (r.status !== 0 && r.status !== 44) fail('keychain delete failed', r);
     return;
   }
-  const r = run('secret-tool', ['clear', 'service', service, 'username', account]);
+  const r = run(secretTool(), ['clear', 'service', service, 'username', account]);
   if (r.error) throw missingBackend('secret-tool');
   if (r.status !== 0) {
     const err = (r.stderr || '').trim();

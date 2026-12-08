@@ -13,6 +13,7 @@ import { constants as osConstants, homedir } from 'node:os';
 import { join } from 'node:path';
 import { writeFileAtomic } from './fsutil.js';
 import * as keyring from './keyring.js';
+import { findOnPath, powershellPath, psPath, tasklistPath } from './syspath.js';
 
 export const AGY_SERVICE = 'gemini';
 export const AGY_ACCOUNT = 'antigravity';
@@ -173,7 +174,7 @@ function agyProcesses(): AgyProcess[] {
   if (process.platform === 'win32') {
     // Fast path: if tasklist finds no agy.exe, return [] instantly (~30ms)
     // without spawning powershell.exe (~600ms).
-    const quick = spawnSync('tasklist', ['/FI', 'IMAGENAME eq agy.exe', '/NH'], {
+    const quick = spawnSync(tasklistPath(), ['/FI', 'IMAGENAME eq agy.exe', '/NH'], {
       encoding: 'utf8',
       windowsHide: true,
     });
@@ -182,7 +183,7 @@ function agyProcesses(): AgyProcess[] {
     }
 
     const r = spawnSync(
-      'powershell.exe',
+      powershellPath(),
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `Get-CimInstance Win32_Process -Filter "Name='agy.exe'" | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }`],
       { encoding: 'utf8', windowsHide: true },
     );
@@ -195,12 +196,12 @@ function agyProcesses(): AgyProcess[] {
   }
   // Match on the executable (comm), not the argument text: a path with spaces still counts,
   // and `agyp`, `onebridge` or `vim agy.ts` never do.
-  const list = spawnSync('ps', ['-Ao', 'pid=,tty=,comm='], { encoding: 'utf8' });
+  const list = spawnSync(psPath(), ['-Ao', 'pid=,tty=,comm='], { encoding: 'utf8' });
   if (list.status !== 0) return [];
   const found = agyPidsIn(list.stdout);
   if (found.length === 0) return [];
   const argsOf = new Map<number, string>();
-  const detail = spawnSync('ps', ['-o', 'pid=,args=', '-p', found.map((p) => p.pid).join(',')], { encoding: 'utf8' });
+  const detail = spawnSync(psPath(), ['-o', 'pid=,args=', '-p', found.map((p) => p.pid).join(',')], { encoding: 'utf8' });
   for (const line of detail.stdout?.split('\n') ?? []) {
     const m = /^\s*(\d+)\s+(.*)$/.exec(line);
     if (m) argsOf.set(Number(m[1]), m[2]!.trim());
@@ -221,16 +222,21 @@ export function agyPidsIn(psOutput: string): { pid: number; tty?: string }[] {
   return found;
 }
 
+/** Absolute path of agy from an absolute PATH entry; never the current directory. */
 export function agyPath(): string | null {
-  const probe = process.platform === 'win32' ? 'where' : 'which';
-  const r = spawnSync(probe, ['agy'], { encoding: 'utf8', windowsHide: true });
-  if (r.status !== 0) return null;
-  return r.stdout.split(/\r?\n/)[0]?.trim() || null;
+  return findOnPath('agy');
+}
+
+function requireAgyPath(): string {
+  const exe = agyPath();
+  if (!exe) throw new Error('could not launch agy: agy not found on PATH. Install it, then check: agyp doctor');
+  return exe;
 }
 
 /** Installed agy version, e.g. "1.1.11". `agy --version` prints it and exits non-zero. */
 export function agyVersion(): string | null {
-  const exe = agyPath() ?? 'agy';
+  const exe = agyPath();
+  if (!exe) return null;
   const r = spawnSync(exe, ['--version'], {
     encoding: 'utf8',
     windowsHide: true,
@@ -262,7 +268,7 @@ export function runAgyQuiet(
   onLine?: (line: string) => void,
 ): Promise<{ code: number; output: string }> {
   return new Promise((resolve, reject) => {
-    const exe = agyPath() ?? 'agy';
+    const exe = requireAgyPath();
     const child = spawn(exe, args, { windowsHide: true });
     let output = '';
     let buffer = '';
@@ -291,7 +297,7 @@ export function runAgyQuiet(
 
 /** Run `agy` attached to this terminal. Returns its exit code; 128 + signal when it was killed. */
 export function launchAgy(args: string[], env?: NodeJS.ProcessEnv): number {
-  const exe = agyPath() ?? 'agy';
+  const exe = requireAgyPath();
   const r = spawnSync(exe, args, { stdio: 'inherit', env });
   if (r.error) throw new Error(`could not launch agy: ${r.error.message}`);
   if (r.status !== null) return r.status;

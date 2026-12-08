@@ -18,6 +18,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, wr
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
+import { findOnPath } from './syspath.js';
 import { vaultDir } from './vault.js';
 
 function firstExisting(paths: string[]): string | null {
@@ -40,9 +41,8 @@ export function chromePath(): string | null {
     ]);
   }
   for (const name of ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser']) {
-    const r = spawnSync('which', [name], { encoding: 'utf8' });
-    const path = r.stdout?.split('\n')[0]?.trim();
-    if (r.status === 0 && path) return path;
+    const path = findOnPath(name);
+    if (path) return path;
   }
   return null;
 }
