@@ -7,7 +7,8 @@
  * "swap that entry", and everything else in this file exists to make sure the
  * swap never loses or crosses tokens between accounts.
  */
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { resolve as resolvePath } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { pathToFileURL } from 'node:url';
 import * as agy from './agy.js';
@@ -15,7 +16,9 @@ import { AgyRunningError, CredentialError, EXIT, UsageError, UserError, parseArg
 import { guestBrowserEnv } from './browser.js';
 import { describeDiff, loadCatalog, parseAgyModels, removeCatalog, trackCatalog } from './catalog.js';
 import { ACTIVE_CACHE_MS, OTHERS_CACHE_MS, configPath, loadConfig, parseMinRemaining, saveConfig } from './config.js';
+import { decryptBackup, encryptBackup } from './backup.js';
 import { COMMAND_HELP, HELP, HELP_TOPIC } from './help.js';
+import * as prompt from './prompt.js';
 import * as keyring from './keyring.js';
 import { tryLock, withLock } from './lock.js';
 import { bold, cyan, dim, formatAge, formatReset, green, red, renderSnapshot, spinner, yellow } from './render.js';
@@ -1064,6 +1067,81 @@ async function cmdRemove(target: string, yes: boolean): Promise<void> {
   console.log(`${green('removed')} ${profileEmail}`);
 }
 
+/** Write every saved account and its credential to a new passphrase-encrypted file. */
+async function cmdBackup(file: string): Promise<void> {
+  const index = loadIndex();
+  if (index.profiles.length === 0) throw new UsageError('no saved accounts to back up yet');
+  const target = resolvePath(file);
+  if (existsSync(target)) throw new UsageError(`${file} already exists; name a new file so no backup is overwritten`);
+
+  const secrets: Record<string, string> = {};
+  for (const profile of index.profiles) {
+    const raw = getSecret(profile.email);
+    if (raw) secrets[profile.email] = raw;
+    else warn(`${profile.email} has no saved credential and is left out`);
+  }
+  const passphrase = await prompt.readPassphrase('Passphrase for the backup (12+ characters): ');
+  if (passphrase.length < 12) throw new UsageError('use a passphrase of at least 12 characters; nothing was written');
+  if ((await prompt.readPassphrase('Type it again: ')) !== passphrase) {
+    throw new UsageError('the two passphrases differ; nothing was written');
+  }
+  const profiles = index.profiles.filter((profile) => secrets[profile.email]);
+  writeFileSync(target, encryptBackup({ createdAt: now(), profiles, secrets }, passphrase), { mode: 0o600, flag: 'wx' });
+  console.log(`${green('saved')} ${profiles.length} account(s) to ${target}, encrypted.`);
+  console.log(dim('  Keep the passphrase somewhere safe: without it this backup cannot be opened.'));
+}
+
+/** Put accounts from a backup back into the vault. The live agy account is never touched. */
+async function cmdRestore(file: string, replace: boolean): Promise<void> {
+  let text: string;
+  try {
+    text = readFileSync(resolvePath(file), 'utf8');
+  } catch {
+    throw new UsageError(`cannot read ${file}`);
+  }
+  const payload = decryptBackup(text, await prompt.readPassphrase('Passphrase of the backup: '));
+
+  let index = loadIndex();
+  const restored: string[] = [];
+  for (const saved of payload.profiles) {
+    const email = validEmail(String(saved.email));
+    const raw = payload.secrets[email];
+    if (typeof raw !== 'string') {
+      warn(`${email}: no credential in the backup, skipped`);
+      continue;
+    }
+    const print = fingerprint(agy.parseBlob(raw).token.refresh_token);
+    const holder = index.profiles.find((profile) => profile.fingerprint === print && profile.email !== email);
+    if (holder) {
+      warn(`${email}: its credential is already saved as ${holder.email}, skipped`);
+      continue;
+    }
+    const existing = index.profiles.find((profile) => profile.email === email);
+    if (existing && existing.fingerprint !== print && !replace) {
+      warn(`${email}: a different credential is saved now and was kept. To use the backup's: agyp restore ${file} --replace`);
+      continue;
+    }
+    let label = existing?.label;
+    if (!existing && saved.label) {
+      try {
+        label = validateLabel(saved.label, email, index);
+      } catch {
+        warn(`${email}: label "${saved.label}" is taken, restored without a label`);
+      }
+    }
+    setSecret(email, raw);
+    index = upsert(index, {
+      ...(existing ?? { email, addedAt: typeof saved.addedAt === 'string' ? saved.addedAt : now() }),
+      fingerprint: print,
+      ...(label ? { label } : {}),
+      ...(!existing && saved.disabled ? { disabled: true } : {}),
+    });
+    restored.push(email);
+  }
+  saveIndex(index);
+  console.log(`${green('restored')} ${restored.length} of ${payload.profiles.length} account(s) from ${file}`);
+}
+
 export function cmdLabel(target: string, newLabel: string | undefined, clear: boolean): void {
   const index = loadIndex();
   const profile = resolve(index, target);
@@ -1254,6 +1332,12 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       return locked('label', () => cmdLabel(target, positional[1], flags.has('clear')));
     case 'min':
       return readOnly(() => cmdMin(target));
+    case 'backup':
+      if (!target) throw new UsageError('backup: where to? Name a new file: agyp backup <file>');
+      return locked('backup', () => cmdBackup(target));
+    case 'restore':
+      if (!target) throw new UsageError('restore: from which file? agyp restore <file>');
+      return locked('restore', () => cmdRestore(target, flags.has('replace')));
     case 'remove':
       if (!target) throw new UsageError('remove: which account? Name it: agyp remove <account>  (see them: agyp list)');
       return locked('remove', () => cmdRemove(target, flags.has('yes')));
