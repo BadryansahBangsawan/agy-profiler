@@ -3,9 +3,9 @@
  * Fake keyring (an in-memory map or a file store) and fake agy; the real keyring and
  * the real agy are never touched.
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as agy from '../src/agy.js';
 import { main } from '../src/index.js';
@@ -103,6 +103,23 @@ describe('the live credential at rest', () => {
 
     expect(readFileSync(agy.liveTokenFilePath(), 'utf8')).toBe(blob(emails[2]!));
     expect(agy.readLiveRaw()).toBe(blob(emails[2]!));
+  });
+});
+
+describe('the agy executable', () => {
+  it('is found only in absolute PATH entries, never through a relative one', () => {
+    const dirs = [mkdtempSync(join(tmpdir(), 'agyp-planted-')), mkdtempSync(join(tmpdir(), 'agyp-real-'))];
+    for (const dir of dirs) {
+      writeFileSync(join(dir, 'agy'), '#!/bin/sh\nexit 0\n');
+      chmodSync(join(dir, 'agy'), 0o755);
+    }
+    const [planted, real] = dirs as [string, string];
+    vi.stubEnv('PATH', [relative(process.cwd(), planted), real, '/usr/bin', '/bin'].join(delimiter));
+    try {
+      expect(agy.agyPath()).toBe(join(real, 'agy'));
+    } finally {
+      for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
