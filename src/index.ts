@@ -14,14 +14,14 @@ import * as agy from './agy.js';
 import { AgyRunningError, CredentialError, EXIT, UsageError, UserError, parseArgs } from './args.js';
 import { guestBrowserEnv } from './browser.js';
 import { describeDiff, loadCatalog, parseAgyModels, removeCatalog, trackCatalog } from './catalog.js';
-import { configPath, loadConfig, parseMinRemaining, saveConfig } from './config.js';
-import { COMMAND_HELP, HELP } from './help.js';
+import { ACTIVE_CACHE_MS, OTHERS_CACHE_MS, configPath, loadConfig, parseMinRemaining, saveConfig } from './config.js';
+import { COMMAND_HELP, HELP, HELP_TOPIC } from './help.js';
 import * as keyring from './keyring.js';
 import { tryLock, withLock } from './lock.js';
 import { bold, cyan, dim, formatAge, formatReset, green, red, renderSnapshot, spinner, yellow } from './render.js';
-import { cmdSpinner } from './spinner.js';
+import { cmdOverview } from './overview.js';
 import { cachedSnapshot, cmdStats, findHealthiestProfile, printActiveProfile, recordUsageSnapshot, removeUsageSnapshot, type HealthiestProfileResult } from './stats.js';
-import { ALL_COMMAND_NAMES, COMMAND_ALIASES, findBestMatch, formatSuggestion } from './suggest.js';
+import { ALL_COMMAND_NAMES, COMMAND_ALIASES, findBestMatch, formatSuggestion, renamedCommand } from './suggest.js';
 import { usageScore, type Snapshot } from './usage.js';
 import {
   PENDING_ACCOUNT, SWITCH_BACKUP_ACCOUNT, VAULT_SERVICE, activeEmail, delSecret, fingerprint,
@@ -392,8 +392,6 @@ async function launchAndSyncBack(agyArgs: string[], defaultBrowser: boolean): Pr
   process.exit(code);
 }
 
-const USAGE_TTL_MS = 5 * 60_000;
-const ACTIVE_TTL_MS = 60_000;
 
 interface CheckUsageOptions {
   guard: Guard;
@@ -464,7 +462,7 @@ async function checkProfileUsage(
   const isActive = active === profile.email;
 
   if (opts.allowCache !== false && !opts.refresh) {
-    const cached = cachedSnapshot(profile.email, opts.maxAgeMs ?? USAGE_TTL_MS);
+    const cached = cachedSnapshot(profile.email, opts.maxAgeMs ?? OTHERS_CACHE_MS);
     if (cached && getSecret(profile.email) && (!isActive || (usageScore(cached.snapshot)?.fraction ?? 0) > 0)) {
       return { ...cached.snapshot, cachedAgeMs: cached.ageMs };
     }
@@ -622,7 +620,7 @@ async function resolveHealthiestProfile(
         guard: opts.guard,
         refresh: opts.refresh,
         allowCache: !opts.refresh,
-        maxAgeMs: ACTIVE_TTL_MS,
+        maxAgeMs: ACTIVE_CACHE_MS,
       });
       add(snapshot);
 
@@ -845,7 +843,7 @@ async function cmdUsage(
         const cacheOnly = live && running && !guard.ignoreRunning && !refresh;
 
         if (cacheOnly) {
-          const hit = cachedSnapshot(profile.email, USAGE_TTL_MS);
+          const hit = cachedSnapshot(profile.email, OTHERS_CACHE_MS);
           if (!hit) {
             const reason = 'agy is running and there is no recent cached quota. Close agy, then run: agyp usage';
             snapshots.push({ email: profile.email, models: [], disabled, error: reason });
@@ -859,10 +857,10 @@ async function cmdUsage(
             guard,
             refresh: forceLive,
             allowCache: !forceLive,
-            maxAgeMs: ACTIVE_TTL_MS,
+            maxAgeMs: ACTIVE_CACHE_MS,
           });
         } else {
-          const hit = cachedSnapshot(profile.email, USAGE_TTL_MS);
+          const hit = cachedSnapshot(profile.email, OTHERS_CACHE_MS);
           if (!hit) {
             const reason = 'no recent cached usage; run `agyp usage <email>`';
             snapshots.push({ email: profile.email, models: [], disabled, error: reason });
@@ -1144,9 +1142,12 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     return;
   }
 
+  const renamed = renamedCommand(command, positional[0], flags);
+  if (renamed) console.error(dim(`note: "${renamed.old}" is now "${renamed.now}" (the old name keeps working)`));
+
   if (flags.has('help') || command === 'help') {
-    const topic = command === 'help' ? positional[0] : command;
-    const resolvedTopic = topic ? (COMMAND_ALIASES[topic] ?? topic) : undefined;
+    const topic = command === 'help' ? positional[0]?.toLowerCase() : command || undefined;
+    const resolvedTopic = topic ? (HELP_TOPIC[topic] ?? COMMAND_ALIASES[topic] ?? topic) : undefined;
     if (resolvedTopic && COMMAND_HELP[resolvedTopic]) {
       console.log(COMMAND_HELP[resolvedTopic]);
     } else {
@@ -1226,8 +1227,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       return readOnly(() => cmdDoctor(), false);
     case 'stats':
       return readOnly(() => cmdStats(json, flags.has('reset') || flags.has('clear')));
-    case 'spinner':
-      return cmdSpinner(target);
+    case '':
+      return readOnly(() => cmdOverview());
     default: {
       const bestMatch = findBestMatch(command, ALL_COMMAND_NAMES);
       const suggestion = formatSuggestion(command, bestMatch);

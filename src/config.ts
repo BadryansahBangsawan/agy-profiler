@@ -12,6 +12,14 @@ import { vaultDir } from './vault.js';
 
 export const DEFAULT_MIN_REMAINING = 5;
 
+/** How long a cached quota snapshot counts as fresh. Help and README quote `cachePhrase()`. */
+export const ACTIVE_CACHE_MS = 60_000;
+export const OTHERS_CACHE_MS = 5 * 60_000;
+
+export function cachePhrase(): string {
+  return `the active account ${ACTIVE_CACHE_MS / 60_000} min, others ${OTHERS_CACHE_MS / 60_000} min`;
+}
+
 export interface Config {
   minRemaining: number;
 }

@@ -60,9 +60,6 @@ export const COMMAND_ALIASES: Record<string, string> = {
   plan: 'stats',
   plans: 'stats',
 
-  spin: 'spinner',
-  loading: 'spinner',
-
 
   best: 'autorun',
   pick: 'autorun',
@@ -88,7 +85,6 @@ export const ALL_COMMAND_NAMES: string[] = [
   'remove', 'rm', 'delete', 'del', 'unlink', 'purge',
   'doctor', 'check', 'health', 'diag', 'diagnose',
   'stats', 'statistics', 'metrics', 'plan', 'plans',
-  'spinner', 'spin', 'loading',
   'version',
   'help',
 ];
@@ -141,4 +137,28 @@ export function findBestMatch(input: string, candidates: string[], maxDistance =
 export function formatSuggestion(input: string, bestMatch: string | null, prefix = 'did you mean'): string {
   if (!bestMatch) return '';
   return ` (${prefix} "${bestMatch}"?)`;
+}
+
+/**
+ * Old ways to say a command. They keep working; `main` prints the new name once per run so
+ * notes and scripts can be updated. Returns null for a current name.
+ */
+export function renamedCommand(
+  command: string,
+  target: string | undefined,
+  flags: Set<string>,
+): { old: string; now: string } | null {
+  const primary = COMMAND_ALIASES[command] ?? command;
+  const autoFlag = flags.has('auto') ? '--auto' : flags.has('best') ? '--best' : undefined;
+  if (primary === 'autorun') return { old: `agyp ${command}`, now: 'agyp run best' };
+  if (primary === 'auto') {
+    return target === 'run'
+      ? { old: `agyp ${command} run`, now: 'agyp run best' }
+      : { old: `agyp ${command}`, now: 'agyp use best' };
+  }
+  if ((primary === 'use' || primary === 'run') && (autoFlag || target === 'auto')) {
+    return { old: `agyp ${command} ${autoFlag ?? 'auto'}`, now: `agyp ${primary} best` };
+  }
+  if (primary !== command) return { old: `agyp ${command}`, now: `agyp ${primary}` };
+  return null;
 }
