@@ -95,7 +95,7 @@ describe('official agy usage parsing', () => {
 
   it('reports the lowest live bucket as the binding score', () => {
     const snapshot = parseAgyUsage(JSON.stringify(OFFICIAL_USAGE), 'a@b.com', NOW);
-    expect(usageScore(snapshot)).toMatchObject({
+    expect(usageScore(snapshot, NOW)).toMatchObject({
       fraction: 0,
       group: 'Claude and GPT models',
       window: 'weekly',
