@@ -18,9 +18,38 @@ import { findOnPath, powershellPath, psPath, tasklistPath } from './syspath.js';
 export const AGY_SERVICE = 'gemini';
 export const AGY_ACCOUNT = 'antigravity';
 
+/** agy's data directory: `GEMINI_CLI_DATA_DIR`, else `~/.gemini/antigravity-cli`. */
+export function agyDataDir(): string {
+  return process.env.GEMINI_CLI_DATA_DIR || join(homedir(), '.gemini', 'antigravity-cli');
+}
+
 export function liveTokenFilePath(): string {
-  const base = process.env.GEMINI_CLI_DATA_DIR || join(homedir(), '.gemini', 'antigravity-cli');
-  return join(base, 'antigravity-oauth-token');
+  return join(agyDataDir(), 'antigravity-oauth-token');
+}
+
+/** True when agy's own settings turn on AI credits overages (`"useG1Credits": true` at the top level). */
+export function g1CreditsOn(): boolean {
+  try {
+    const settings = JSON.parse(readFileSync(join(agyDataDir(), 'settings.json'), 'utf8')) as unknown;
+    return typeof settings === 'object' && settings !== null && (settings as { useG1Credits?: unknown }).useG1Credits === true;
+  } catch {
+    return false;
+  }
+}
+
+/** True when `ps -Axo comm=` output lists the Antigravity desktop app's executable (macOS). */
+export function antigravityAppIn(psOutput: string): boolean {
+  return psOutput.split('\n').some((line) => line.includes('/Antigravity.app/Contents/MacOS/'));
+}
+
+/**
+ * The Antigravity desktop app shares the account with agy, so switching under it would move
+ * the app too. Checked on macOS only; other platforms report false.
+ */
+export function antigravityAppRunning(): boolean {
+  if (process.platform !== 'darwin') return false;
+  const list = spawnSync(psPath(), ['-Axo', 'comm='], { encoding: 'utf8' });
+  return list.status === 0 && antigravityAppIn(list.stdout);
 }
 
 /** Shape of the blob `agy` writes. `expiry` is RFC3339 with offset. */

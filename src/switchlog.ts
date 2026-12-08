@@ -79,7 +79,3 @@ export function appendSwitch(entry: Omit<SwitchEntry, 'at'> & { at?: string }): 
   writePrivateFile(switchLogPath(), `${lines.join('\n')}\n`);
 }
 
-/** Automatic switches at launch in the window ending at `now`. */
-export function recentLaunchSwitches(entries: SwitchEntry[], windowMs: number, now = Date.now()): number {
-  return entries.filter((entry) => entry.trigger === 'launch' && now - Date.parse(entry.at) < windowMs && Date.parse(entry.at) <= now).length;
-}

@@ -1,5 +1,16 @@
-/** Terminal input that must not be echoed or kept in shell history. */
+/** Terminal input: yes/no questions, and secrets that must not be echoed or kept in shell history. */
+import { createInterface } from 'node:readline/promises';
 import { UsageError } from './args.js';
+
+/** Ask a yes/no question on the terminal; false when nobody answers yes. */
+export async function confirm(question: string): Promise<boolean> {
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    return /^y(es)?$/i.test((await rl.question(`${question} [y/N] `)).trim());
+  } finally {
+    rl.close();
+  }
+}
 
 /** Read a passphrase from the terminal without echoing it. Refuses when stdin is not a terminal. */
 export function readPassphrase(question: string): Promise<string> {

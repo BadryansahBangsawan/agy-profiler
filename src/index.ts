@@ -20,10 +20,17 @@ import { decryptBackup, encryptBackup } from './backup.js';
 import { COMMAND_HELP, HELP, HELP_TOPIC } from './help.js';
 import * as prompt from './prompt.js';
 import * as keyring from './keyring.js';
+import {
+  describeActive, isInteractiveLaunch, launchSwitchLimit, noSwitchLine, pickLaunchCandidate, recentLaunchSwitches,
+  switchQuestion, type LaunchPick,
+} from './launch.js';
 import { tryLock, withLock } from './lock.js';
 import { bold, cyan, dim, formatAge, formatReset, green, humanDuration, red, renderSnapshot, spinner, yellow } from './render.js';
 import { cmdOverview } from './overview.js';
-import { cachedSnapshot, cmdStats, findHealthiestProfile, printActiveProfile, recordUsageSnapshot, removeUsageSnapshot, type HealthiestProfileResult } from './stats.js';
+import {
+  cachedSnapshot, cmdStats, findHealthiestProfile, loadUsageCache, printActiveProfile, recordUsageSnapshot, removeUsageSnapshot,
+  type HealthiestProfileResult,
+} from './stats.js';
 import { ALL_COMMAND_NAMES, COMMAND_ALIASES, findBestMatch, formatSuggestion, renamedCommand } from './suggest.js';
 import { appendSwitch, readSwitchLog, type SwitchTrigger } from './switchlog.js';
 import { AccountSuspendedError, usageScore, type Snapshot } from './usage.js';
@@ -168,16 +175,6 @@ async function promptEmail(what: string): Promise<string> {
   const rl = createInterface({ input: process.stdin, output: process.stderr });
   try {
     return validEmail(await rl.question(`${what}: `));
-  } finally {
-    rl.close();
-  }
-}
-
-/** Ask a yes/no question on the terminal; false when nobody answers yes. */
-async function confirm(question: string): Promise<boolean> {
-  const rl = createInterface({ input: process.stdin, output: process.stderr });
-  try {
-    return /^y(es)?$/i.test((await rl.question(`${question} [y/N] `)).trim());
   } finally {
     rl.close();
   }
@@ -383,6 +380,8 @@ async function cmdRun(
   agyArgs: string[],
   retry: string,
 ): Promise<never> {
+  const tty = { stdin: Boolean(process.stdin.isTTY), stdout: Boolean(process.stdout.isTTY) };
+  if (!target && isInteractiveLaunch(agyArgs, tty)) return cmdLaunch(defaultBrowser, agyArgs, retry);
   await withLock('run', retry, async () => {
     recoverPending();
     const stop = spinner('syncing credential');
@@ -407,6 +406,157 @@ async function cmdRun(
     }
   });
   return launchAndSyncBack(agyArgs, defaultBrowser);
+}
+
+type LaunchDecision =
+  | { kind: 'start' }
+  | { kind: 'stay'; line: string }
+  | { kind: 'offer'; from: ProfileMeta; fromFraction: number; to: LaunchPick; question: string; declined: string };
+
+/**
+ * Plain `agyp run` in an interactive terminal: start agy, but first offer one switch when the
+ * active account is at or below the reserve (spec docs/specs/auto-switch-at-launch.md). Nothing
+ * switches without a yes; every reason not to switch leaves the account as it is.
+ */
+async function cmdLaunch(defaultBrowser: boolean, agyArgs: string[], retry: string): Promise<never> {
+  let decision: LaunchDecision = { kind: 'start' };
+  await withLock('run', retry, async () => {
+    recoverPending();
+    const stop = spinner('syncing credential');
+    let index: VaultIndex;
+    try {
+      index = await syncBack(loadIndex());
+    } finally {
+      stop();
+    }
+    const active = activeEmail(index);
+    if (!active) return;
+    requireEnabled(resolve(index, active));
+    decision = await decideLaunch(index, savedProfile(index, active));
+  });
+
+  const chosen = decision as LaunchDecision;
+  if (chosen.kind === 'stay') info(chosen.line);
+  if (chosen.kind === 'offer') {
+    if (await prompt.confirm(chosen.question)) await switchAtLaunch(chosen, retry);
+    else info(chosen.declined);
+  }
+  return launchAndSyncBack(agyArgs, defaultBrowser);
+}
+
+/** Why the launch check may not switch now, cheapest checks first; undefined when it may. */
+function launchBlocker(active: ProfileMeta, eligibleInGroup: number): string | undefined {
+  const name = active.label ?? active.email;
+  const frozen = loadConfig().autoSwitchFrozen;
+  if (frozen) return `not switching: automatic switching is frozen (${frozen.email}); after checking, resume with agyp accept-risk`;
+  if (active.manual) return `not switching: ${name} is manual-only (agyp manual ${name} --off to change)`;
+  if (agy.agyRunning()) return 'not switching: another agy is running';
+  if (agy.antigravityAppRunning()) return 'not switching: the Antigravity app is running';
+  if (agy.g1CreditsOn()) return 'not switching: AI credits overages are on ("useG1Credits" in agy settings)';
+  const limit = launchSwitchLimit(eligibleInGroup);
+  const recent = recentLaunchSwitches(readSwitchLog());
+  if (recent >= limit) return `not switching: ${recent} automatic switch${recent === 1 ? '' : 'es'} in the last 5 h (limit ${limit})`;
+  return undefined;
+}
+
+async function decideLaunch(index: VaultIndex, active: ProfileMeta): Promise<LaunchDecision> {
+  const name = (profile: ProfileMeta) => profile.label ?? profile.email;
+  const nowMs = Date.now();
+  const { minRemaining } = loadConfig();
+  const reserve = minRemaining / 100;
+  const group = labelGroup(active.label);
+  const enabled = index.profiles.filter((profile) => !profile.disabled);
+  const inGroup = group ? enabled.filter((profile) => labelGroup(profile.label) === group) : enabled;
+  const eligible = inGroup.filter((profile) => !profile.manual);
+  const blocker = launchBlocker(active, eligible.length);
+
+  // Quota of the active account only: the 1-minute cache, else one live check when nothing blocks
+  // a switch (a blocked launch never waits for agy usage). Other accounts are never checked live.
+  let snapshot: Snapshot | undefined = cachedSnapshot(active.email, ACTIVE_CACHE_MS, nowMs)?.snapshot;
+  if (!snapshot && !blocker) {
+    try {
+      const stop = spinner(`checking quota of ${name(active)}`);
+      try {
+        snapshot = await checkProfileUsage(index, active, {
+          guard: { ignoreRunning: false, forceUsed: false, retry: 'agyp run' },
+          refresh: true,
+          allowCache: false,
+        });
+      } finally {
+        stop();
+      }
+    } catch (err) {
+      warn(`could not read quota for ${active.email}, starting agy without the check: ${err instanceof Error ? err.message : String(err)}`);
+      return { kind: 'start' };
+    }
+  }
+  const score = snapshot ? usageScore(snapshot, nowMs) : undefined;
+  if (!score || score.fraction > reserve) return { kind: 'start' };
+
+  const cache = loadUsageCache();
+  const ageOf = (email: string) => {
+    const fetched = Date.parse(cache.fetchedAt[email] ?? cache.lastUpdated);
+    return Number.isFinite(fetched) ? Math.max(0, nowMs - fetched) : undefined;
+  };
+  let earliest: { profile: ProfileMeta; ms: number } | undefined;
+  for (const profile of inGroup) {
+    const cached = profile.email === active.email ? snapshot : cache.snapshots[profile.email];
+    const ms = cached ? usageScore(cached, nowMs)?.resetMs : undefined;
+    if (ms !== undefined && ms > 0 && (!earliest || ms < earliest.ms)) earliest = { profile, ms };
+  }
+  const earliestText = earliest ? `${name(earliest.profile)} ${formatReset(earliest.ms, nowMs)}` : undefined;
+  const head = describeActive(name(active), score.fraction, score.resetMs, nowMs);
+  if (blocker) return { kind: 'stay', line: noSwitchLine(head, blocker, earliestText) };
+
+  const frozenEmail = loadConfig().autoSwitchFrozen?.email;
+  const candidates = eligible
+    .filter((profile) => profile.email !== active.email && profile.email !== frozenEmail && getSecret(profile.email))
+    .map((profile) => ({ profile, snapshot: cache.snapshots[profile.email], ageMs: ageOf(profile.email) }));
+  const pick = pickLaunchCandidate(candidates, reserve, nowMs);
+  if (!pick) {
+    const scope = group ? `${group} ` : '';
+    return { kind: 'stay', line: noSwitchLine(head, `no other ${scope}account above the ${minRemaining}% reserve`, earliestText) };
+  }
+  return {
+    kind: 'offer',
+    from: active,
+    fromFraction: score.fraction,
+    to: pick,
+    question: switchQuestion(head, pick, name(pick.profile)),
+    declined: noSwitchLine(head, `staying on ${name(active)}`, earliestText),
+  };
+}
+
+/** The yes of the launch check: switch exactly like `use <account>`, then log it. */
+async function switchAtLaunch(offer: Extract<LaunchDecision, { kind: 'offer' }>, retry: string): Promise<void> {
+  try {
+    await requireRiskAccepted();
+  } catch (err) {
+    if (!(err instanceof UsageError)) throw err;
+    info(`${err.message}; starting agy on ${offer.from.label ?? offer.from.email}`);
+    return;
+  }
+  await withLock('run: switch at launch', retry, async () => {
+    recoverPending();
+    let index = await syncBack(loadIndex());
+    saveIndex(index);
+    requireKnownLive(index);
+    if (activeEmail(index) !== offer.from.email) {
+      warn('the active account changed meanwhile; not switching');
+      return;
+    }
+    if (agy.agyRunning()) {
+      warn('agy started meanwhile; not switching');
+      return;
+    }
+    index = install(index, savedProfile(index, offer.to.profile.email));
+    saveIndex(index);
+    logSwitch(offer.from.email, offer.to.profile.email, 'launch', {
+      fromScore: percent(offer.fromFraction),
+      toScore: percent(offer.to.fraction),
+    });
+    info(`switched to ${offer.to.profile.label ?? offer.to.profile.email}`);
+  });
 }
 
 /**
@@ -1139,7 +1289,7 @@ async function cmdRemove(target: string, yes: boolean): Promise<void> {
     if (!process.stdin.isTTY) {
       throw new UsageError(`remove deletes ${email} and its saved credential, and cannot be undone. Confirm: agyp remove ${target} --yes`);
     }
-    if (!(await confirm(`Remove ${email} and its saved credential? This cannot be undone.`))) {
+    if (!(await prompt.confirm(`Remove ${email} and its saved credential? This cannot be undone.`))) {
       console.log(`kept ${email}`);
       return;
     }
@@ -1181,7 +1331,7 @@ async function requireRiskAccepted(): Promise<void> {
     throw new UsageError(`${RISK_NOTICE}\n\nThis command switches accounts. Read the above once, then accept it in a terminal: agyp accept-risk`);
   }
   console.error(RISK_NOTICE);
-  if (!(await confirm('Accept this and continue?'))) throw new UsageError('not accepted; nothing was changed');
+  if (!(await prompt.confirm('Accept this and continue?'))) throw new UsageError('not accepted; nothing was changed');
   saveConfig({ ...loadConfig(), riskAcceptedAt: now() });
 }
 
@@ -1189,7 +1339,7 @@ async function cmdAcceptRisk(yes: boolean): Promise<void> {
   console.log(RISK_NOTICE);
   if (!yes) {
     if (!process.stdin.isTTY) throw new UsageError('accept-risk: confirm in a terminal, or add --yes');
-    if (!(await confirm('Accept this?'))) {
+    if (!(await prompt.confirm('Accept this?'))) {
       console.log('not accepted; switching commands stay blocked');
       return;
     }
@@ -1462,8 +1612,10 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     return fn();
   };
 
+  // Plain `run` asks for the risk acknowledgement only when its launch check is about to switch.
   const switches =
-    ['login', 'disable', 'refresh', 'use', 'run', 'auto', 'autorun'].includes(primaryCommand) ||
+    ['login', 'disable', 'refresh', 'use', 'auto', 'autorun'].includes(primaryCommand) ||
+    (primaryCommand === 'run' && (Boolean(target) || flags.has('auto') || flags.has('best'))) ||
     (primaryCommand === 'usage' && (flags.has('all') || refresh || Boolean(target)));
   if (switches) await requireRiskAccepted();
 
