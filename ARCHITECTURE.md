@@ -44,10 +44,13 @@ Two architectural principles follow:
 ```
 src/
   index.ts     command dispatch and workflows (the single policy layer)
-  help.ts      CLI help text and command descriptions
+  overview.ts  bare `agyp`: status table and the one next command (`nextStep`)
+  help.ts      task-first CLI help text and per-command pages
   stats.ts     aggregate usage statistics across accounts and plans
-  spinner.ts   interactive loading spinner controller and demo
-  suggest.ts   did-you-mean command and target suggestions
+  suggest.ts   did-you-mean suggestions, old command names and their new names
+  lock.ts      exclusive vault lock (`<vault>/.lock`) for commands that switch or write
+  fsutil.ts    atomic private file writes (temp file + rename, 0600 in a 0700 dir)
+  config.ts    reserve setting and the quota cache durations (one source for help and README)
   agy.ts       live credential management, process detection, launching agy
   vault.ts     profile storage: keyring for secrets, JSON index for metadata
   keyring.ts   platform-specific storage: Credential Manager, libsecret, Keychain
@@ -55,7 +58,7 @@ src/
   catalog.ts   tracks model lineups to detect catalog changes
   browser.ts   routes OAuth authentication to a Chrome guest window
   render.ts    terminal output rendering
-  args.ts      argument parsing
+  args.ts      argument parsing, exit codes (`EXIT`) and the error classes that carry them
 ```
 
 Dependency direction is strictly one-way: `index` → components, `vault`/`agy` → `keyring`. No component below `index.ts` prints output or decides policy.
@@ -85,6 +88,8 @@ Reusing the keyring for the vault (rather than encrypting a file manually) elimi
 
 `fingerprint` represents `sha256(refresh_token)` truncated to 16 hexadecimal characters. It resolves which profile is currently live from a single keyring read, without retrieving secrets for every profile.
 
+Every vault file (`profiles.json`, `config.json`, `usage_stats.json`, `models.json`, file-fallback secrets) is written through `fsutil.writePrivateFile`: a temporary file created with `O_EXCL` and mode 0600, then renamed over the target, so a crash leaves either the old or the new file. The vault directory is tightened to 0700. `agy`'s own file-fallback credential is written atomically too, without changing its directory's mode.
+
 The index is otherwise reproducible: deleting it and running `agyp adopt --email <address>` reconstructs metadata for the active profile. Secrets in the OS keyring remain authoritative. `agy` does not expose the account address, so `adopt`/`login` take it from `--email` or an interactive prompt rather than calling userinfo.
 
 ## The Sync-Back Invariant
@@ -99,7 +104,9 @@ OAuth tokens rotate during usage. `agy` refreshes its access token during active
 2. Fingerprint the refresh token. If it matches a saved profile, update that profile's secret immediately without network calls.
 3. If no fingerprint matches, warn with the fingerprint prefix and leave the credential untouched. `agyp` no longer calls `refresh` + `userinfo` to identify it; that direct token use is exactly what the Antigravity terms prohibit.
 
-For a quota check, the caller already knows which profile is installed, so `persistLiveFor()` writes the live token back to that profile and updates its fingerprint even when the refresh token rotated. No identity lookup is needed.
+For a quota check, the caller already knows which profile is installed, so `persistLiveFor()` writes the live token back to that profile and updates its fingerprint even when the refresh token rotated. No identity lookup is needed. It refuses to save (CredentialError) when the live fingerprint now belongs to a different saved profile, which means another tool swapped the live slot during the check.
+
+A live credential that matches no profile is never overwritten: `requireKnownLive()` makes `use`, `run <account>`, `login`, `use best` and `run best` refuse with the `agyp adopt` command that saves it first.
 
 Step 3 remains critical for safety: a user who runs `/login` inside `agy` with a different account must not have that token silently written under the old profile. The unknown credential is reported instead.
 
@@ -113,7 +120,7 @@ Step 3 remains critical for safety: a user who runs `/login` inside `agy` with a
 4. Read the new credential, take the account address from `--email` (or an interactive prompt), and persist it as a profile.
 5. Delete the temporary `_pending` backup.
 
-If the process is interrupted, `recoverPending()` (invoked at the beginning of commands) restores the previous credential. Storing the backup in the keyring guarantees resilience even if the terminal process is abruptly terminated. A failed or unnamed sign-in also restores the previous credential instead of leaving `agy` on an unusable token.
+If the process is interrupted, `recoverPending()` (invoked at the beginning of commands that take the vault lock; read-only commands run it only when no lock is held) restores the previous credential. Storing the backup in the keyring guarantees resilience even if the terminal process is abruptly terminated. A failed or unnamed sign-in also restores the previous credential instead of leaving `agy` on an unusable token.
 
 ## Browser Isolation During Sign-In
 
@@ -135,7 +142,19 @@ Two known edge cases:
 
 ## Process Gating During Execution
 
-A running `agy` process maintains its active token in memory and rewrites the keyring entry upon refresh. Switching profiles while `agy` is running allows the active process to overwrite the newly activated profile. `agyRunning()` inspects active processes (`tasklist` on Windows, `pgrep`/`ps` on Unix) to gate `use`, `login`, targeted `run`, and live `agy usage` checks. The `--force` flag overrides this gate when needed; `agyp usage` falls back to cached snapshots while `agy` is running unless forced.
+A running `agy` process maintains its active token in memory and rewrites the keyring entry upon refresh. Switching profiles while `agy` is running allows the active process to overwrite the newly activated profile. `runningAgy()` lists processes whose executable basename is `agy` (`ps -Ao pid=,tty=,comm=` on Unix, `tasklist` on Windows); `agyp`, OneBridge, and tools that only mention agy in their arguments do not match, and `agy --bg-updater` is skipped. `requireIdle()` gates `use`, `use best`, `login`, `run <account>`, `run best`, `refresh`, `update`, `disable` of the active account, and live `agy usage` checks. Its refusal (exit 4) lists every process with its terminal and ends with the command to retry. Only the explicit `--ignore-running-agy` overrides it; `--force` is refused with a note. `agyp usage` falls back to cached snapshots while `agy` is running.
+
+The Antigravity editor runs no `agy` executable and is not detected.
+
+## Vault Lock
+
+Commands that change the vault or the live credential run inside `withLock()` (`src/lock.ts`). The lock is `<vault>/.lock`, created with `O_EXCL` and holding `{pid, token, command, startedAt}`. A lock whose pid is dead, or that is unreadable and older than five seconds, is stale and taken over; this also covers the `.lock` left by 0.3.0. A second switching command exits 6 (`BusyError`) with the holder and the command to retry. `run`/`run best` hold the lock for the switch, release it while `agy` runs, and try it again for the write-back; if it is busy then, they warn instead of writing.
+
+A quota check that installs another profile registers `onInterrupt()` handlers, so SIGINT, SIGTERM and SIGHUP put the original credential back before exiting (130, 143, 129). A hard kill is covered by `_switch` and `recoverPending()`.
+
+## Exit Codes
+
+`EXIT` in `src/args.ts` is the only source: 0 ok, 1 error, 2 usage (`UsageError`), 3 no account above the reserve (`NoUsableProfileError`), 4 `agy` running (`AgyRunningError`), 5 credential (`CredentialError`), 6 busy (`BusyError`). `main()` exits with the error's `exitCode`. `agyp run` exits with `agy`'s code, or 128 + signal number when `agy` was killed.
 
 ## Quota Resolution
 
@@ -175,10 +194,11 @@ The quota path does not send an OAuth token to Google, call `oauth2.googleapis.c
 
 - **Omitted fraction**: proto3 JSON drops zero values, so a bucket with a future `reset_time` and no `remaining_fraction` is zero. A past or missing reset has no countdown.
 - **No per-model data**: the official command prints groups and buckets only. `agyp` therefore scores an account by its lowest live bucket across all groups (the binding constraint). The active account is kept while that score stays above the global reserve (`agyp min`, 5% default); it switches only when the score falls to the reserve or below.
-- **Group scope and trigger**: candidates are restricted to enabled profiles in the active profile's label group. A label ending in `-<number>` groups by the prefix (`TRIAL-1` → `TRIAL`); a label without that suffix selects from every profile. Selection runs only when `best`/`auto` is invoked (or when the active profile is disabled) — there is no background monitor — and a running `agy` blocks the switch. If no candidate is above the reserve, `auto`/`use best` stays put and `best` exits without launching.
-- **Cache**: the active profile uses a one-minute cache; other profiles use a five-minute cached snapshot. `--refresh` bypasses the cache, `--all` checks every profile live.
+- **Group scope and trigger**: candidates are restricted to enabled profiles in the active profile's label group. A label ending in `-<number>` groups by the prefix (`TRIAL-1` → `TRIAL`); a label without that suffix selects from every profile. Selection runs only when `use best`/`run best` is invoked (or when the active profile is disabled); there is no background monitor, and a running `agy` blocks the switch. If no candidate is above the reserve, `use best` stays put and `run best` does not launch; both exit 3 and name the earliest reset.
+- **Cache**: the active profile uses a one-minute cache; other profiles use a five-minute cached snapshot (`ACTIVE_CACHE_MS`, `OTHERS_CACHE_MS` in `config.ts`; help and README quote `cachePhrase()`, and a test checks both). `--refresh` bypasses the cache, `--all` checks every profile live. A selection made on cached data reports the age of its oldest snapshot.
+- **Reset times**: `untilReset()` counts from the absolute `resetTime`, so cached snapshots do not show a stale countdown; `formatReset()` adds the local time with zone, and a reset in the past reads "reset passed".
 - **Temporary installs**: `agy usage` reads the single live credential, so checking an inactive profile installs its secret, runs the command, saves any rotated token back to that profile, and restores the previous live credential. The previous credential is also stored as keyring account `agy-profiler:_switch`; if the process is killed mid-check, the next command restores it before doing anything else.
-- **Process gating**: a live check requires `agy` to be idle (or `--force`), because `agy usage` itself can refresh and rewrite the keyring entry.
+- **Process gating**: a live check requires `agy` to be idle (or `--ignore-running-agy`), because `agy usage` itself can refresh and rewrite the keyring entry.
 - **Rendering**: quota groups and buckets are rendered directly. The official output has no plan name, prompt-credit totals, or per-model breakdown; `--models` is accepted for compatibility but has no new data to show.
 
 
@@ -195,7 +215,7 @@ Antigravity adds, renames, and retires models over time. The design guarantees r
 
 ## Extension Guidelines
 
-- **Adding a command**: Add a branch in `main()` and implement the corresponding handler function. Any command altering the live credential must execute `syncBack()` first and enforce `requireIdle()` unless `--force` is provided.
+- **Adding a command**: Add a branch in `main()` and implement the corresponding handler function. Any command altering the live credential must run inside `locked()` (vault lock plus `recoverPending()`), execute `syncBack()` first, call `requireKnownLive()` before replacing the live credential, and enforce `requireIdle(guard)`. Errors throw a `UserError` subclass whose message ends with the exact command to run next. Old names go in `COMMAND_ALIASES`/`renamedCommand()` in `suggest.ts`, not in the help.
 - **Do not add direct Google calls**: quota comes from the official `agy` CLI and identity comes from the user (`--email`), not from Google. A new feature that reads an OAuth token or calls `oauth2.googleapis.com`/Cloud Code would violate Antigravity section 6(a).
 - **Adding platform support**: Implement platform-specific branches in `keyring.ts` (`get`, `set`, `del`, `backendName()`).
 - **Usage tracking**: `agyp usage --json` and `agyp stats --json` provide programmatic access for external metrics collection or scheduled logging.
