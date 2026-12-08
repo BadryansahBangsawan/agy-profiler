@@ -175,8 +175,9 @@ export class AccountSuspendedError extends CredentialError {
 }
 
 /**
- * The line of `agy usage` output that reports a ToS violation or a suspension, if any:
+ * The line of a failed `agy usage` run that reports a ToS violation or a suspension, if any:
  * `TOS_VIOLATION`, or `403`/`PERMISSION_DENIED` together with suspend/disabled/violation.
+ * Callers pass only failed output; a successful, parseable result never freezes anything.
  */
 export function suspensionNotice(output: string): string | undefined {
   const flagged = (text: string) =>
@@ -190,20 +191,26 @@ export function suspensionNotice(output: string): string | undefined {
 /** Run the official CLI for the currently installed account. */
 export async function fetchAgyUsage(email: string): Promise<Snapshot> {
   const { code, output } = await runAgyQuiet(['usage', '--json']);
+  let failure: string | undefined;
+  if (code === 0) {
+    try {
+      const snapshot = parseAgyUsage(output, email);
+      if (snapshot.quotaGroups?.length) return snapshot;
+      failure = 'agy usage returned no quota groups';
+    } catch (err) {
+      failure = err instanceof Error ? err.message : String(err);
+    }
+  }
   const notice = suspensionNotice(output);
   if (notice) throw new AccountSuspendedError(email, notice);
-  if (code !== 0) {
-    const reason =
-      output
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .pop() ?? `agy usage exited ${code}`;
-    throw new Error(reason);
-  }
-  const snapshot = parseAgyUsage(output, email);
-  if (!snapshot.quotaGroups?.length) throw new Error('agy usage returned no quota groups');
-  return snapshot;
+  if (failure) throw new Error(failure);
+  const reason =
+    output
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .pop() ?? `agy usage exited ${code}`;
+  throw new Error(reason);
 }
 
 export interface UsageScore {

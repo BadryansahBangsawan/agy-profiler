@@ -63,6 +63,23 @@ describe('suspension notice', () => {
 });
 
 describe('freeze', () => {
+  it('never freezes on a successful, parseable agy usage, whatever its text says', async () => {
+    const noisy = JSON.stringify({ groups: [{ name: 'Quota', description: 'HTTP 403 when disabled or on TOS_VIOLATION', buckets: [{ id: 'w', name: 'Weekly', remaining_fraction: 0.8 }] }] });
+    vi.spyOn(agy, 'runAgyQuiet').mockResolvedValue({ code: 0, output: noisy });
+
+    await main(['usage']);
+
+    expect(loadConfig().autoSwitchFrozen).toBeUndefined();
+  });
+
+  it('freezes on a 403 suspension in output that is not parseable quota, even with exit 0', async () => {
+    vi.spyOn(agy, 'runAgyQuiet').mockResolvedValue({ code: 0, output: 'HTTP 403: account suspended' });
+
+    await main(['usage']);
+
+    expect(loadConfig().autoSwitchFrozen?.email).toBe(emails[0]);
+  });
+
   it('freezes automatic switching, prints the appeal path once, and probes no other account', async () => {
     const usage = vi.spyOn(agy, 'runAgyQuiet').mockResolvedValue({ code: 1, output: TOS });
 
@@ -81,7 +98,7 @@ describe('freeze', () => {
   });
 
   it('a frozen auto-switch refuses use best and run best; use <account> still works; accept-risk clears it', async () => {
-    vi.spyOn(agy, 'runAgyQuiet').mockResolvedValue({ code: 0, output: `${TOS}\n${healthy}` });
+    vi.spyOn(agy, 'runAgyQuiet').mockResolvedValue({ code: 1, output: TOS });
     const launch = vi.spyOn(agy, 'launchAgy').mockReturnValue(0);
     await main(['usage']).catch(() => {});
     expect(loadConfig().autoSwitchFrozen?.email).toBe(emails[0]);
