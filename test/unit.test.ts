@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { agyCommandLines, finalFrame, forceFileStorage, isAgyBlob, isBgUpdater, parseBlob } from '../src/agy.js';
+import { finalFrame, forceFileStorage, isAgyBlob, isBgUpdater, parseBlob } from '../src/agy.js';
 import { chromePath, guestBrowserEnv } from '../src/browser.js';
 import { UserError, parseArgs } from '../src/args.js';
 import { describeDiff, diffCatalog, isEmptyDiff, parseAgyModels } from '../src/catalog.js';
@@ -399,10 +399,6 @@ describe('agy process detection', () => {
     expect(isBgUpdater('"C:\\agy\\agy.EXE" --continue')).toBe(false);
   });
 
-  it('picks only agy executables out of ps output', () => {
-    const ps = ['/usr/bin/bash', '/home/me/.local/bin/agy --bg-updater', 'agy', 'node agyp.js', 'vim agy.ts', ''].join('\n');
-    expect(agyCommandLines(ps)).toEqual(['/home/me/.local/bin/agy --bg-updater', 'agy']);
-  });
 });
 
 describe('decodeGoKeyring', () => {
