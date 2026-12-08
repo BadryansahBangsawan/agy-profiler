@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as agy from '../src/agy.js';
-import { cachePhrase } from '../src/config.js';
+import { cachePhrase, loadConfig, saveConfig } from '../src/config.js';
 import { COMMAND_HELP, HELP } from '../src/help.js';
 import { main } from '../src/index.js';
 import * as keyring from '../src/keyring.js';
@@ -118,6 +118,22 @@ describe('bare agyp', () => {
     await main([]);
 
     expect(nextLine()).toBe('next: PRO-1 is out of quota. Run: agyp use best --refresh');
+  });
+
+  it.each([
+    ['out of quota', 0.03],
+    ['with quota', 0.6],
+  ])('while auto-switch is frozen, %s: next never suggests use best, it names accept-risk or a pick by hand', async (_name, fraction) => {
+    seed();
+    saveConfig({ ...loadConfig(), autoSwitchFrozen: { at: new Date().toISOString(), email: emails[1]!, reason: 'TOS_VIOLATION' } });
+    recordUsageSnapshots([quota(emails[0]!, fraction), quota(emails[2]!, 0.8)]);
+
+    await main([]);
+
+    expect(nextLine()).not.toContain('use best');
+    expect(nextLine()).toContain('frozen');
+    expect(nextLine()).toContain('agyp accept-risk');
+    if (fraction < 0.05) expect(nextLine()).toContain('agyp use TRIAL-1');
   });
 
   it.each([
