@@ -61,7 +61,9 @@ src/
   args.ts      argument parsing, exit codes (`EXIT`) and the error classes that carry them
   syspath.ts   absolute paths for helpers: PATH lookup over absolute entries only, Windows System32 tools
   backup.ts    passphrase-encrypted backup format (scrypt + AES-256-GCM)
-  prompt.ts    hidden passphrase input from the terminal
+  prompt.ts    hidden passphrase input and the [y/N] question (EOF counts as no)
+  launch.ts    launch-check policy: interactive launch, cached-quota estimate, candidate, cap
+  switchlog.ts local log of real account switches (switch_log.jsonl) and its reader
 ```
 
 Dependency direction is strictly one-way: `index` → components, `vault`/`agy` → `keyring`. No component below `index.ts` prints output or decides policy.
@@ -201,7 +203,7 @@ The quota path does not send an OAuth token to Google, call `oauth2.googleapis.c
 - **Cache**: the active profile uses a one-minute cache; other profiles use a 30-minute cached snapshot (`ACTIVE_CACHE_MS`, `OTHERS_CACHE_MS` in `config.ts`; help and README quote `cachePhrase()`, and a test checks both). `--refresh` bypasses the cache, `--all` checks every profile live. A live check of every profile runs at most once per `ALL_CHECK_INTERVAL_MS` (30 min, recorded as `lastAllCheckAt` in `config.json`); inside that window `usage --all` warns and shows cached quota, because each check installs another account and Google may read frequent switching as rotation. A selection made on cached data reports the age of its oldest snapshot.
 - **Reset times**: `untilReset()` counts from the absolute `resetTime`, so cached snapshots do not show a stale countdown; `formatReset()` adds the local time with zone, and a reset in the past reads "reset passed".
 - **Temporary installs**: `agy usage` reads the single live credential, so checking an inactive profile installs its secret, runs the command, saves any rotated token back to that profile, and restores the previous live credential. The previous credential is also stored as keyring account `agy-profiler:_switch`; if the process is killed mid-check, the next command restores it before doing anything else.
-- **Risk acknowledgement**: every command that swaps the live credential (`use`, `run`, `login`, `refresh`, `disable`, and `usage` with an account, `--all` or `--refresh`) first calls `requireRiskAccepted()`: it passes once `riskAcceptedAt` is in `config.json` (set by `agyp accept-risk` or the first interactive prompt) or `AGYP_ACCEPT_RISK=1` is set, and otherwise refuses outside a terminal.
+- **Risk acknowledgement**: every command that swaps the live credential (`use`, `run <account>`, `run best`, `login`, `refresh`, `disable`, and `usage` with an account, `--all` or `--refresh`) first calls `requireRiskAccepted()`; plain `run` calls it only when the launch check is about to switch. It passes once `riskAcceptedAt` is in `config.json` (set by `agyp accept-risk` or the first interactive prompt) or `AGYP_ACCEPT_RISK=1` is set, and otherwise refuses outside a terminal.
 - **Process gating**: a live check requires `agy` to be idle (or `--ignore-running-agy`), because `agy usage` itself can refresh and rewrite the keyring entry.
 - **Rendering**: quota groups and buckets are rendered directly. The official output has no plan name, prompt-credit totals, or per-model breakdown; `--models` is accepted for compatibility but has no new data to show.
 
@@ -224,6 +226,19 @@ Antigravity adds, renames, and retires models over time. The design guarantees r
 - **Adding platform support**: Implement platform-specific branches in `keyring.ts` (`get`, `set`, `del`, `backendName()`).
 - **Usage tracking**: `agyp usage --json` and `agyp stats --json` provide programmatic access for external metrics collection or scheduled logging.
 - **Automation**: `list`, `status`, `usage`, and `stats` all support the `--json` flag for integration into custom scripts.
+
+## Launch Check
+
+Plain `agyp run` (the target of `alias agy='agyp run --'`) runs the launch check when `isInteractiveLaunch()` holds: stdin and stdout are terminals, the first agy argument is not a subcommand, and there is no `-p`/`--print`/`--prompt`, `-h`/`--help` or `--version`. Otherwise it behaves as before.
+
+1. Under the vault lock: `recoverPending()`, `syncBack()`, then `decideLaunch()`. `launchBlocker()` checks, cheapest first: `autoSwitchFrozen` in config, a manual-only active account, a running agy, the Antigravity desktop app (`/Antigravity.app/Contents/MacOS/` in `ps -Axo comm=`, macOS only), `useG1Credits` in agy's `settings.json`, and the rolling cap.
+2. The active account's quota comes from the one-minute cache, or one live `checkProfileUsage()` of the active account when nothing blocks. A blocked launch never waits for a live check. Other accounts are never checked live: `estimatedFraction()` treats a cached snapshot of an inactive account as a lower bound and a bucket past its reset time as refilled; an account used after its snapshot (its `lastUsed` or the last log entry that left it) counts as no data and ranks last.
+3. The lock is released for the `[y/N]` question (`prompt.confirm`). After `y`, `switchAtLaunch()` runs `requireRiskAccepted()` (declining it starts agy on the current account), takes the lock again, re-checks that the active account is unchanged and every blocker, then installs the account like `use <account>` and logs it. Any `UserError` there (busy vault, missing or unverifiable credential) is a warning and agy starts on the current account.
+4. `launchAndSyncBack()` starts agy and saves its token back on exit, as for every `run`.
+
+The cap (`launchSwitchLimit`, `recentLaunchSwitches`) allows the auto-eligible accounts of the group that have a saved credential, minus one, `launch` switches into that group per five hours, counted from `switch_log.jsonl`.
+
+`ProfileMeta.manual` marks an account that no automatic pick uses (`use best`, `run best`, `disable`'s replacement, the launch check, the stats recommendation); `use <account>` ignores it. `autoSwitchFrozen: { at, email, reason }` is set when a failed `agy usage` run reports `TOS_VIOLATION`, or a 403/`PERMISSION_DENIED` with a suspension word; while it is set every automatic pick refuses and the overview suggests `agyp accept-risk`, which clears it. Every real change of the live account appends `{ at, from, to, trigger, fromScore, toScore }` to `switch_log.jsonl` (0600, last 500 lines); quota probes are not logged.
 
 ## Backup and Restore
 
