@@ -2,7 +2,38 @@ import { ALL_COMMAND_NAMES, COMMAND_ALIASES } from './suggest.js';
 
 /** Argument parsing. Small enough that a dependency would cost more than it saves. */
 
-export class UserError extends Error {}
+/**
+ * Exit codes (documented in `agyp help` and the README):
+ *   0 ok · 1 other error · 2 bad command, option or account name · 3 no account above the reserve
+ *   4 agy is running · 5 credential problem · 6 another agyp command is busy
+ * `agyp run` exits with agy's own exit code once agy has started.
+ */
+export const EXIT = { error: 1, usage: 2, noUsableAccount: 3, agyRunning: 4, credential: 5, busy: 6 } as const;
+
+/** An expected failure: printed without a stack trace, exit code by subclass. */
+export class UserError extends Error {
+  readonly exitCode: number = EXIT.error;
+}
+
+/** Unknown command or option, missing argument, or an account name that matches nothing (or too much). */
+export class UsageError extends UserError {
+  override readonly exitCode: number = EXIT.usage;
+}
+
+/** agy is running, so the credential cannot be swapped safely. */
+export class AgyRunningError extends UserError {
+  override readonly exitCode: number = EXIT.agyRunning;
+}
+
+/** The live credential or a saved one is missing, unknown, unreadable or changed underneath us. */
+export class CredentialError extends UserError {
+  override readonly exitCode: number = EXIT.credential;
+}
+
+/** Another agyp command holds the vault lock. */
+export class BusyError extends UserError {
+  override readonly exitCode: number = EXIT.busy;
+}
 
 export interface Parsed {
   command: string;
