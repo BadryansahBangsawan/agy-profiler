@@ -23,9 +23,10 @@ for target in arm64 x64; do
     --define "process.env.AGYP_VERSION=\"$VERSION\"" \
     --define 'process.env.AGYP_BUNDLED="1"'
 
-  if command -v codesign >/dev/null 2>&1; then
-    codesign --force --sign - "$out" >/dev/null 2>&1 || echo "warning: codesign failed for $out" >&2
-  fi
+  # Ad-hoc signature (no identity); arm64 macOS refuses to run an unsigned binary.
+  # A failed signature stops the build instead of shipping a broken file.
+  codesign --force --sign - "$out"
+  codesign --verify "$out"
 
   (cd "$OUT" && shasum -a 256 "agyp-darwin-$target" > "agyp-darwin-$target.sha256")
 done
