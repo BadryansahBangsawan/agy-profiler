@@ -1,0 +1,15 @@
+/**
+ * Every test file starts with its own temporary vault and agy data dir, so a test that forgets
+ * to isolate itself can never write the owner's real ~/.agy-profiler or live agy token file.
+ * Tests that stub these variables themselves still override this default.
+ */
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll } from 'vitest';
+
+const root = mkdtempSync(join(tmpdir(), 'agyp-test-home-'));
+process.env.AGYP_HOME = join(root, 'vault');
+process.env.GEMINI_CLI_DATA_DIR = join(root, 'agy');
+
+afterAll(() => rmSync(root, { recursive: true, force: true }));

@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import * as keyring from '../src/keyring.js';
@@ -18,6 +18,13 @@ import {
   removeUsageSnapshot,
 } from '../src/stats.js';
 import { delSecret, getSecret, pickDefault, setSecret, vaultDir, type VaultIndex } from '../src/vault.js';
+
+describe('test isolation', () => {
+  it('never resolves the vault to the real ~/.agy-profiler', () => {
+    expect(vaultDir()).not.toBe(join(homedir(), '.agy-profiler'));
+    expect(vaultDir().startsWith(tmpdir())).toBe(true);
+  });
+});
 
 describe('usage & plan statistics', () => {
   it('calculates plan statistics across accounts', () => {
