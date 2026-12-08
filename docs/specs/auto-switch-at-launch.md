@@ -26,7 +26,9 @@ Nothing switches in the background, mid-session, or without that confirmation.
    is reached: (auto-eligible accounts in the group − 1) automatic switches per 5 hours.
 5. **Manual-only accounts.** `agyp manual <account> [--off]` marks an account that `use best`,
    `run best` and the launch check never pick; `use <account>` still works, and `list` shows the
-   mark. The owner's TRIAL-1..4 (free Pro trials) are manual-only.
+   mark. The owner first kept TRIAL-1..4 (free Pro trials) manual-only, then made them
+   auto-eligible again the same day, accepting the higher ban risk; the switch stays inside the
+   TRIAL group.
 6. **Freeze.** An `agy usage` result reporting a ToS violation or a suspension freezes automatic
    switching and prints the appeal path once. `agyp accept-risk`, run after checking, clears it.
 7. **Log.** Every switch, manual or automatic, appends one line to

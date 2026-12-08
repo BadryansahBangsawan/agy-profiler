@@ -191,6 +191,6 @@ trials, and other providers limit one person to one free account
 ([GitHub ToS](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)).
 
 So the launch check offers a switch only with one `[y/N]` per switch, inside the account's
-group, from cached quota, under a per-group cap; the owner's trial accounts are marked manual-only; and a
+group, from cached quota, under a per-group cap; free trial accounts can be marked manual-only; and a
 suspension signal freezes every automatic pick. The official ways to get more quota (AI credit
 overages with `"useG1Credits": true`, or a plan upgrade) are named when no account is left.
