@@ -9,6 +9,7 @@
  * which is why callers cache the result.
  */
 import { runAgyQuiet } from './agy.js';
+import { CredentialError } from './args.js';
 import { untilReset } from './render.js';
 
 export interface ModelQuota {
@@ -163,9 +164,34 @@ export function parseAgyUsage(output: string, email: string, now = Date.now()): 
   };
 }
 
+/** `agy usage` said the account broke the terms or is suspended; automatic switching must stop. */
+export class AccountSuspendedError extends CredentialError {
+  constructor(
+    readonly email: string,
+    readonly reason: string,
+  ) {
+    super(`${email}: agy usage reports a terms violation or suspension: ${reason}`);
+  }
+}
+
+/**
+ * The line of `agy usage` output that reports a ToS violation or a suspension, if any:
+ * `TOS_VIOLATION`, or `403`/`PERMISSION_DENIED` together with suspend/disabled/violation.
+ */
+export function suspensionNotice(output: string): string | undefined {
+  const flagged = (text: string) =>
+    text.includes('TOS_VIOLATION') || (/\b403\b|PERMISSION_DENIED/.test(text) && /suspend|disabled|violation/i.test(text));
+  if (!flagged(output)) return undefined;
+  const lines = output.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const line = lines.find(flagged) ?? lines.find((l) => /TOS_VIOLATION|403|PERMISSION_DENIED|suspend|disabled|violation/i.test(l)) ?? 'TOS_VIOLATION';
+  return line.length > 200 ? `${line.slice(0, 199)}…` : line;
+}
+
 /** Run the official CLI for the currently installed account. */
 export async function fetchAgyUsage(email: string): Promise<Snapshot> {
   const { code, output } = await runAgyQuiet(['usage', '--json']);
+  const notice = suspensionNotice(output);
+  if (notice) throw new AccountSuspendedError(email, notice);
   if (code !== 0) {
     const reason =
       output
