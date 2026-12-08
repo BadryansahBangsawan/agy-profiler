@@ -139,3 +139,22 @@ describe('quota checks that install another account temporarily', () => {
     expect(exit).toHaveBeenCalledWith(130);
   });
 });
+
+describe('an unsaved live credential', () => {
+  const unsaved = blob('unsaved@example.com');
+
+  it.each([
+    ['use', ['use', '2']],
+    ['run <account>', ['run', '2']],
+    ['login', ['login', 'new', '--email', 'new@example.com', '--default-browser']],
+  ])('is never overwritten by %s; the refusal says how to save it', async (_name, argv) => {
+    agy.writeLive(unsaved);
+    const launch = vi.spyOn(agy, 'launchAgy').mockReturnValue(0);
+
+    const err = await main(argv).catch((error: unknown) => error);
+
+    expect(String(err)).toContain('agyp adopt <label> --email <address>');
+    expect(agy.readLiveRaw()).toBe(unsaved);
+    expect(launch).not.toHaveBeenCalled();
+  });
+});
