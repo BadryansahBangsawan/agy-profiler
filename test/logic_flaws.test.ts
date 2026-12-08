@@ -341,3 +341,31 @@ describe('refusals', () => {
     expect(agy.readLiveRaw()).toBe(blob(emails[0]!));
   });
 });
+
+describe.skipIf(process.platform === 'win32')('agy session exit', () => {
+  it('reports a killed agy as killed (128 + signal), not as a clean exit', () => {
+    const bin = mkdtempSync(join(tmpdir(), 'agyp-fake-agy-'));
+    writeFileSync(join(bin, 'agy'), '#!/bin/sh\nkill -TERM $$\n', { mode: 0o755 });
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH}`);
+    try {
+      expect(agy.launchAgy([])).toBe(143);
+    } finally {
+      rmSync(bin, { recursive: true, force: true });
+    }
+  });
+
+  it('saves the token agy refreshed to the account that ran it, even when agy exits non-zero', async () => {
+    const refreshed = JSON.stringify({ token: { refresh_token: emails[1], access_token: 'new' }, extra: 1 });
+    vi.spyOn(agy, 'launchAgy').mockImplementation(() => {
+      agy.writeLive(refreshed);
+      return 1;
+    });
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+
+    await main(['run', '2']);
+
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(vault.getSecret(emails[1]!)).toBe(refreshed);
+    expect(vault.getSecret(emails[0]!)).toBe(blob(emails[0]!));
+  });
+});
