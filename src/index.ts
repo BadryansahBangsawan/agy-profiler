@@ -438,14 +438,51 @@ async function cmdLaunch(defaultBrowser: boolean, agyArgs: string[], retry: stri
   const chosen = decision as LaunchDecision;
   if (chosen.kind === 'stay') info(chosen.line);
   if (chosen.kind === 'offer') {
-    if (await prompt.confirm(chosen.question)) await switchAtLaunch(chosen, retry);
-    else info(chosen.declined);
+    if (await prompt.confirm(chosen.question)) {
+      try {
+        await switchAtLaunch(chosen, retry);
+      } catch (err) {
+        // A busy vault, a missing or unverifiable credential: agy still starts, on whatever is live now.
+        if (!(err instanceof UserError)) throw err;
+        warn(`not switched: ${err.message}; starting agy on ${liveName(chosen.from)}`);
+      }
+    } else {
+      info(chosen.declined);
+    }
   }
   return launchAndSyncBack(agyArgs, defaultBrowser);
 }
 
+/** Name of the account agy will start on now (label, else email); `fallback` when it cannot be read. */
+function liveName(fallback: ProfileMeta): string {
+  try {
+    const index = loadIndex();
+    const email = activeEmail(index);
+    if (!email) return 'an account agyp has not saved (check: agyp status)';
+    return index.profiles.find((profile) => profile.email === email)?.label ?? email;
+  } catch {
+    return fallback.label ?? fallback.email;
+  }
+}
+
+/** The active account's label group: every enabled member, and those the launch check may pick. */
+interface LaunchGroup {
+  group: string | null;
+  inGroup: ProfileMeta[];
+  /** Enabled, not manual-only, with a saved credential (the active account included). */
+  eligible: ProfileMeta[];
+}
+
+function launchGroup(index: VaultIndex, active: ProfileMeta): LaunchGroup {
+  const group = labelGroup(active.label);
+  const enabled = index.profiles.filter((profile) => !profile.disabled);
+  const inGroup = group ? enabled.filter((profile) => labelGroup(profile.label) === group) : enabled;
+  const eligible = inGroup.filter((profile) => !profile.manual && getSecret(profile.email));
+  return { group, inGroup, eligible };
+}
+
 /** Why the launch check may not switch now, cheapest checks first; undefined when it may. */
-function launchBlocker(active: ProfileMeta, eligibleInGroup: number): string | undefined {
+function launchBlocker(active: ProfileMeta, { inGroup, eligible }: LaunchGroup): string | undefined {
   const name = active.label ?? active.email;
   const frozen = loadConfig().autoSwitchFrozen;
   if (frozen) return `not switching: automatic switching is frozen (${frozen.email}); after checking, resume with agyp accept-risk`;
@@ -453,8 +490,8 @@ function launchBlocker(active: ProfileMeta, eligibleInGroup: number): string | u
   if (agy.agyRunning()) return 'not switching: another agy is running';
   if (agy.antigravityAppRunning()) return 'not switching: the Antigravity app is running';
   if (agy.g1CreditsOn()) return 'not switching: AI credits overages are on ("useG1Credits" in agy settings)';
-  const limit = launchSwitchLimit(eligibleInGroup);
-  const recent = recentLaunchSwitches(readSwitchLog());
+  const limit = launchSwitchLimit(eligible.length);
+  const recent = recentLaunchSwitches(readSwitchLog(), new Set(inGroup.map((profile) => profile.email)));
   if (recent >= limit) return `not switching: ${recent} automatic switch${recent === 1 ? '' : 'es'} in the last 5 h (limit ${limit})`;
   return undefined;
 }
@@ -464,11 +501,9 @@ async function decideLaunch(index: VaultIndex, active: ProfileMeta): Promise<Lau
   const nowMs = Date.now();
   const { minRemaining } = loadConfig();
   const reserve = minRemaining / 100;
-  const group = labelGroup(active.label);
-  const enabled = index.profiles.filter((profile) => !profile.disabled);
-  const inGroup = group ? enabled.filter((profile) => labelGroup(profile.label) === group) : enabled;
-  const eligible = inGroup.filter((profile) => !profile.manual);
-  const blocker = launchBlocker(active, eligible.length);
+  const members = launchGroup(index, active);
+  const { group, inGroup, eligible } = members;
+  const blocker = launchBlocker(active, members);
 
   // Quota of the active account only: the 1-minute cache, else one live check when nothing blocks
   // a switch (a blocked launch never waits for agy usage). Other accounts are never checked live.
@@ -494,9 +529,16 @@ async function decideLaunch(index: VaultIndex, active: ProfileMeta): Promise<Lau
   if (!score || score.fraction > reserve) return { kind: 'start' };
 
   const cache = loadUsageCache();
-  const ageOf = (email: string) => {
-    const fetched = Date.parse(cache.fetchedAt[email] ?? cache.lastUpdated);
-    return Number.isFinite(fetched) ? Math.max(0, nowMs - fetched) : undefined;
+  const log = readSwitchLog();
+  const time = (value: string | undefined) => {
+    const ms = value ? Date.parse(value) : NaN;
+    return Number.isFinite(ms) ? ms : undefined;
+  };
+  // When the account was last active: its last use, or the last switch away from it.
+  const lastActiveAt = (profile: ProfileMeta) => {
+    const times = [time(profile.lastUsed), ...log.filter((entry) => entry.from === profile.email).map((entry) => time(entry.at))];
+    const known = times.filter((ms): ms is number => ms !== undefined);
+    return known.length > 0 ? Math.max(...known) : undefined;
   };
   let earliest: { profile: ProfileMeta; ms: number } | undefined;
   for (const profile of inGroup) {
@@ -511,7 +553,11 @@ async function decideLaunch(index: VaultIndex, active: ProfileMeta): Promise<Lau
   const frozenEmail = loadConfig().autoSwitchFrozen?.email;
   const candidates = eligible
     .filter((profile) => profile.email !== active.email && profile.email !== frozenEmail && getSecret(profile.email))
-    .map((profile) => ({ profile, snapshot: cache.snapshots[profile.email], ageMs: ageOf(profile.email) }));
+    .map((profile) => {
+      const snapshot = cache.snapshots[profile.email];
+      // The account's own fetch time only; the cache-wide lastUpdated says nothing about it.
+      return { profile, snapshot, fetchedAt: time(cache.fetchedAt[profile.email] ?? snapshot?.fetchedAt), lastActiveAt: lastActiveAt(profile) };
+    });
   const pick = pickLaunchCandidate(candidates, reserve, nowMs);
   if (!pick) {
     const scope = group ? `${group} ` : '';
@@ -545,8 +591,11 @@ async function switchAtLaunch(offer: Extract<LaunchDecision, { kind: 'offer' }>,
       warn('the active account changed meanwhile; not switching');
       return;
     }
-    if (agy.agyRunning()) {
-      warn('agy started meanwhile; not switching');
+    // The question was open outside the lock: every rule-4 condition may have changed meanwhile.
+    const current = savedProfile(index, offer.from.email);
+    const blocker = launchBlocker(current, launchGroup(index, current));
+    if (blocker) {
+      warn(`${blocker}; starting agy on ${current.label ?? current.email}`);
       return;
     }
     index = install(index, savedProfile(index, offer.to.profile.email));
@@ -569,7 +618,7 @@ async function launchAndSyncBack(agyArgs: string[], defaultBrowser: boolean): Pr
   const release = tryLock('run: save the session token');
   if (!release) {
     warn('another agyp command is running, so the token agy used was not saved now; the next agyp switch saves it first.');
-    process.exit(code);
+    return process.exit(code);
   }
   const stopBack = spinner('syncing profile updates');
   try {

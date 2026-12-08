@@ -51,7 +51,10 @@ export interface LaunchCandidate {
   profile: ProfileMeta;
   /** Last cached snapshot, of any age; absent when the account was never checked. */
   snapshot?: Snapshot;
-  ageMs?: number;
+  /** When that snapshot was fetched (epoch ms); undefined when unknown. */
+  fetchedAt?: number;
+  /** When the account was last active (last use or last switch away), epoch ms. */
+  lastActiveAt?: number;
 }
 
 export interface LaunchPick {
@@ -69,8 +72,11 @@ export function pickLaunchCandidate(candidates: LaunchCandidate[], reserveFracti
   const name = (profile: ProfileMeta) => profile.label ?? profile.email;
   const known: LaunchPick[] = [];
   const unknown: LaunchPick[] = [];
-  for (const { profile, snapshot, ageMs } of candidates) {
-    const fraction = snapshot ? estimatedFraction(snapshot, now) : undefined;
+  for (const { profile, snapshot, fetchedAt, lastActiveAt } of candidates) {
+    // A cached score is a lower bound only if the account was not used after it was fetched.
+    const usedSince = lastActiveAt !== undefined && (fetchedAt === undefined || lastActiveAt > fetchedAt);
+    const fraction = snapshot && !usedSince ? estimatedFraction(snapshot, now) : undefined;
+    const ageMs = fetchedAt === undefined ? undefined : Math.max(0, now - fetchedAt);
     if (fraction === undefined) unknown.push({ profile });
     else if (fraction > reserveFraction) known.push({ profile, fraction, ageMs });
   }
@@ -87,10 +93,11 @@ export function launchSwitchLimit(eligibleInGroup: number): number {
   return Math.max(0, eligibleInGroup - 1);
 }
 
-export function recentLaunchSwitches(entries: SwitchEntry[], now = Date.now()): number {
+/** Automatic switches at launch in the last window, into one of `group` (emails) when given. */
+export function recentLaunchSwitches(entries: SwitchEntry[], group?: ReadonlySet<string>, now = Date.now()): number {
   return entries.filter((entry) => {
     const at = Date.parse(entry.at);
-    return entry.trigger === 'launch' && at <= now && now - at < CAP_WINDOW_MS;
+    return entry.trigger === 'launch' && (!group || group.has(entry.to)) && at <= now && now - at < CAP_WINDOW_MS;
   }).length;
 }
 
@@ -108,7 +115,7 @@ export function switchQuestion(active: string, pick: LaunchPick, toName: string)
   const quota =
     pick.fraction === undefined
       ? 'no quota data yet'
-      : `${pct(pick.fraction)} or more${pick.ageMs !== undefined ? `, data ${formatAge(pick.ageMs)}` : ''}`;
+      : `${pct(pick.fraction)} or more, ${pick.ageMs !== undefined ? `data ${formatAge(pick.ageMs)}` : 'age unknown'}`;
   return `${active}. Switch to ${toName} (${quota})?`;
 }
 
