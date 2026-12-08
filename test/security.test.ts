@@ -3,7 +3,7 @@
  * Fake keyring (an in-memory map or a file store) and fake agy; the real keyring and
  * the real agy are never touched.
  */
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -153,5 +153,31 @@ describe('quota checks never save an unknown account under the probed profile', 
     await main(['usage', 'PRO-2', '--refresh']).catch(() => {});
 
     expect(vault.getSecret(emails[1]!)).toBe(blob(emails[1]!));
+  });
+});
+
+describe('plaintext fallbacks are visible', () => {
+  it('warns once when a saved credential has to fall back to an owner-only file', () => {
+    fileStore();
+
+    vault.setSecret(emails[0]!, blob(emails[0]!));
+    vault.setSecret(emails[1]!, blob(emails[1]!));
+
+    const warnings = vi.mocked(console.error).mock.calls.map(([line]) => String(line)).filter((line) => /plaintext/.test(line));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(vault.secretsDir());
+  });
+
+  it('doctor names plaintext credential files left next to a working keyring', async () => {
+    workingKeyring();
+    mkdirSync(vault.secretsDir(), { recursive: true });
+    writeFileSync(join(vault.secretsDir(), 'stale'), blob(emails[0]!), { mode: 0o600 });
+    writeFileSync(agy.liveTokenFilePath(), blob(emails[0]!), { mode: 0o600 });
+
+    await main(['doctor']);
+
+    const out = vi.mocked(console.log).mock.calls.map(([line]) => String(line)).join('\n');
+    expect(out).toMatch(/1 saved credential\(s\) stored as plaintext files/);
+    expect(out).toContain(agy.liveTokenFilePath());
   });
 });

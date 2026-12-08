@@ -10,7 +10,7 @@
  * read instead of decrypting every profile.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parseBlob, readLiveRaw, writeLive } from './agy.js';
@@ -108,6 +108,18 @@ export function getSecret(email: string): string | null {
   return null;
 }
 
+/** Vault folders already warned about a plaintext fallback in this process. */
+const warnedPlaintext = new Set<string>();
+
+/** Saved credentials stored as owner-only files because the keyring refused them. */
+export function plaintextSecretCount(): number {
+  try {
+    return readdirSync(secretsDir()).length;
+  } catch {
+    return 0;
+  }
+}
+
 export function setSecret(email: string, raw: string): void {
   let keyringSuccess = false;
   try {
@@ -125,6 +137,13 @@ export function setSecret(email: string, raw: string): void {
       // Keyring is unavailable; the file is the only copy.
     }
     writePrivateFile(join(secretsDir(), encodeAccount(email)), raw);
+    if (!warnedPlaintext.has(secretsDir())) {
+      warnedPlaintext.add(secretsDir());
+      console.error(
+        `warning: the OS keyring refused a credential, so agyp saved it as an owner-only plaintext file in ${secretsDir()}. ` +
+          'Fix the keyring (agyp doctor); the file moves into it the next time agyp saves that account.',
+      );
+    }
   } else {
     const file = join(secretsDir(), encodeAccount(email));
     if (existsSync(file)) {

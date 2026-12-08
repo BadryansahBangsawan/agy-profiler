@@ -7,7 +7,7 @@
  * "swap that entry", and everything else in this file exists to make sure the
  * swap never loses or crosses tokens between accounts.
  */
-import { readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { pathToFileURL } from 'node:url';
 import * as agy from './agy.js';
@@ -26,7 +26,7 @@ import { usageScore, type Snapshot } from './usage.js';
 import {
   PENDING_ACCOUNT, SWITCH_BACKUP_ACCOUNT, VAULT_SERVICE, activeEmail, delSecret, fingerprint,
   getSecret, indexPath, install, labelGroup, loadIndex, pickDefault, resolve, saveIndex,
-  requireEnabled, secretsDir, setSecret, snapshotFor, upsert, validateLabel,
+  plaintextSecretCount, requireEnabled, secretsDir, setSecret, snapshotFor, upsert, validateLabel,
   type ProfileMeta, type VaultIndex,
 } from './vault.js';
 
@@ -1123,6 +1123,15 @@ function cmdDoctor(): void {
 
   const staleSwitch = getSecret(SWITCH_BACKUP_ACCOUNT);
   line(!staleSwitch, staleSwitch ? 'stale quota-switch backup present; the next command restores it' : 'no stale quota-switch backup');
+
+  const plaintext = plaintextSecretCount();
+  if (backend.ok && plaintext > 0) {
+    line(false, `${plaintext} saved credential(s) stored as plaintext files in ${secretsDir()} although the keyring works; they move into the keyring the next time agyp saves them`);
+  }
+  const liveFile = agy.liveTokenFilePath();
+  if (backend.ok && !agy.forceFileStorage() && existsSync(liveFile)) {
+    line(false, `agy's credential also sits in a plaintext file: ${liveFile}. The next agyp switch removes it; agy itself reads the keyring`);
+  }
 
   if (backend.ok) {
     console.log(dim(`  secrets stored under keyring service "${VAULT_SERVICE}"`));
