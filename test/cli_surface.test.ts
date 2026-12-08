@@ -8,10 +8,11 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as agy from '../src/agy.js';
 import { cachePhrase } from '../src/config.js';
-import { HELP } from '../src/help.js';
+import { COMMAND_HELP, HELP } from '../src/help.js';
 import { main } from '../src/index.js';
 import * as keyring from '../src/keyring.js';
 import { recordUsageSnapshots } from '../src/stats.js';
+import { ALL_COMMAND_NAMES } from '../src/suggest.js';
 import type { Snapshot } from '../src/usage.js';
 import * as vault from '../src/vault.js';
 
@@ -149,6 +150,19 @@ describe('agyp --help', () => {
     expect(HELP.indexOf('agyp use best --refresh')).toBeLessThan(HELP.indexOf('ACCOUNTS'));
     expect(lines.length).toBeLessThanOrEqual(45);
     expect(HELP).not.toMatch(/spinner|autorun|--force/);
+  });
+
+  it('lists manual and log, and the run help explains the launch check and that nothing switches in the background', async () => {
+    expect(HELP).toContain('agyp manual <account>');
+    expect(HELP).toContain('agyp log');
+    expect(COMMAND_HELP.run).toMatch(/Launch check/);
+    expect(COMMAND_HELP.run).toMatch(/Nothing switches\s+in the background/);
+    for (const command of ['manual', 'log']) {
+      expect(ALL_COMMAND_NAMES).toContain(command);
+      vi.mocked(console.log).mockClear();
+      await main([command, '--help']);
+      expect(out()).toBe(COMMAND_HELP[command]);
+    }
   });
 
   it('states the cache times from the one constant, and the README says the same', () => {
