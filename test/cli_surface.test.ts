@@ -86,6 +86,38 @@ describe('bare agyp', () => {
     expect(nextLine()).toBe('next: PRO-1 is out of quota. Close agy (2 running), then run: agyp use best --refresh');
   });
 
+  it('when the whole group is out of quota: names the earliest reset and a manual pick in another group, not the switch that would refuse', async () => {
+    seed();
+    const later = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+    const empty = (email: string, resetTime: string): Snapshot => ({
+      email,
+      models: [],
+      quotaGroups: [{ displayName: 'Quota', buckets: [{ bucketId: 'w', displayName: 'Weekly', window: 'weekly', remainingFraction: 0, resetTime }] }],
+    });
+    recordUsageSnapshots([empty(emails[0]!, later(30)), empty(emails[1]!, later(3))]);
+
+    await main([]);
+
+    expect(nextLine()).not.toContain('agyp use best');
+    expect(nextLine()).toMatch(/^next: every PRO account is at or under the 5% reserve; earliest: PRO-2 resets in 2h 59m/);
+    expect(nextLine()).toMatch(/Wait for it, or switch group by hand: agyp use TRIAL-1$/);
+  });
+
+  it('a group whose cached reset already passed still gets the live switch command', async () => {
+    seed();
+    const past = new Date(Date.now() - 60_000).toISOString();
+    const empty = (email: string): Snapshot => ({
+      email,
+      models: [],
+      quotaGroups: [{ displayName: 'Quota', buckets: [{ bucketId: 'w', displayName: 'Weekly', window: 'weekly', remainingFraction: 0, resetTime: past }] }],
+    });
+    recordUsageSnapshots([empty(emails[0]!), empty(emails[1]!)]);
+
+    await main([]);
+
+    expect(nextLine()).toBe('next: PRO-1 is out of quota. Run: agyp use best --refresh');
+  });
+
   it.each([
     ['no accounts, agy signed in', 'empty', 'agyp adopt <label> --email <address>'],
     ['no accounts, agy signed out', 'empty-signed-out', 'agyp login <label> --email <address>'],

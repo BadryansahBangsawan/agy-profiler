@@ -153,6 +153,13 @@ export function delSecret(email: string): void {
   }
 }
 
+/** Auto-switch group from a label like `TRIAL-1` or `PRO-4`; null means ungrouped. */
+export function labelGroup(label?: string): string | null {
+  if (!label) return null;
+  const match = /^(.*)-\d+$/.exec(label.trim());
+  return match ? match[1]!.toUpperCase() : null;
+}
+
 export function activeEmail(index: VaultIndex): string | null {
   const raw = readLiveRaw();
   if (!raw) return null;
