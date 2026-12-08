@@ -8,9 +8,10 @@
  * entry is therefore the whole of "switching profiles".
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
+import { writeFileAtomic } from './fsutil.js';
 import * as keyring from './keyring.js';
 
 export const AGY_SERVICE = 'gemini';
@@ -94,8 +95,7 @@ export function writeLive(raw: string): void {
   }
   const tokenPath = liveTokenFilePath();
   try {
-    mkdirSync(dirname(tokenPath), { recursive: true, mode: 0o700 });
-    writeFileSync(tokenPath, raw, { mode: 0o600 });
+    writeFileAtomic(tokenPath, raw);
   } catch {
     // Best-effort file fallback
   }

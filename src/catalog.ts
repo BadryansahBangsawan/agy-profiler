@@ -12,7 +12,8 @@
  * We remember the last catalog we saw per account and diff against it. No
  * secrets involved, so this lives in a plain file next to the profile index.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { writePrivateFile } from './fsutil.js';
 import { join } from 'node:path';
 import { vaultDir } from './vault.js';
 
@@ -72,8 +73,7 @@ export function saveCatalog(email: string, catalog: Catalog): void {
   const file = loadFile();
   file.accounts[email] = { seenAt: new Date().toISOString(), models: catalog };
   try {
-    mkdirSync(vaultDir(), { recursive: true, mode: 0o700 });
-    writeFileSync(catalogPath(), JSON.stringify(file, null, 2) + '\n', { mode: 0o600 });
+    writePrivateFile(catalogPath(), JSON.stringify(file, null, 2) + '\n');
   } catch {
     // non-fatal
   }
@@ -84,8 +84,7 @@ export function removeCatalog(email: string): void {
   if (file.accounts[email]) {
     delete file.accounts[email];
     try {
-      mkdirSync(vaultDir(), { recursive: true, mode: 0o700 });
-      writeFileSync(catalogPath(), JSON.stringify(file, null, 2) + '\n', { mode: 0o600 });
+      writePrivateFile(catalogPath(), JSON.stringify(file, null, 2) + '\n');
     } catch {
       // non-fatal
     }

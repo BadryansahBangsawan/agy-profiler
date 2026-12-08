@@ -4,9 +4,10 @@
  * `minRemaining` is the reserve an account must keep before auto-switch uses it.
  * A profile is usable only while its lowest live bucket is above this percentage.
  */
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { UserError } from './args.js';
+import { writePrivateFile } from './fsutil.js';
 import { vaultDir } from './vault.js';
 
 export const DEFAULT_MIN_REMAINING = 5;
@@ -34,9 +35,7 @@ export function loadConfig(): Config {
 }
 
 export function saveConfig(config: Config): void {
-  mkdirSync(vaultDir(), { recursive: true, mode: 0o700 });
-  writeFileSync(configPath(), `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
-  chmodSync(configPath(), 0o600);
+  writePrivateFile(configPath(), `${JSON.stringify(config, null, 2)}\n`);
 }
 
 export function parseMinRemaining(raw: string): number {

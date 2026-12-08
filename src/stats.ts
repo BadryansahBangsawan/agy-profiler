@@ -5,7 +5,8 @@
  * official output has no plan or prompt-credit fields; legacy cached snapshots
  * may still carry them and are rendered when present.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { writePrivateFile } from './fsutil.js';
 import { join } from 'node:path';
 import { loadConfig } from './config.js';
 import { usageScore, type ModelQuota, type Snapshot } from './usage.js';
@@ -76,8 +77,7 @@ export function recordUsageSnapshots(snapshots: Snapshot[], at = new Date()): vo
   }
 
   try {
-    mkdirSync(vaultDir(), { recursive: true, mode: 0o700 });
-    writeFileSync(usageCachePath(), JSON.stringify(cache, null, 2) + '\n', { mode: 0o600 });
+    writePrivateFile(usageCachePath(), JSON.stringify(cache, null, 2) + '\n');
   } catch {
     // Non-fatal if cache saving fails
   }
@@ -105,8 +105,7 @@ export function removeUsageSnapshot(email: string): void {
     delete cache.fetchedAt[email];
     cache.lastUpdated = new Date().toISOString();
     try {
-      mkdirSync(vaultDir(), { recursive: true, mode: 0o700 });
-      writeFileSync(usageCachePath(), JSON.stringify(cache, null, 2) + '\n', { mode: 0o600 });
+      writePrivateFile(usageCachePath(), JSON.stringify(cache, null, 2) + '\n');
     } catch {
       // Non-fatal
     }
@@ -121,8 +120,7 @@ export function clearUsageCache(): void {
     fetchedAt: {},
   };
   try {
-    mkdirSync(vaultDir(), { recursive: true, mode: 0o700 });
-    writeFileSync(usageCachePath(), JSON.stringify(cache, null, 2) + '\n', { mode: 0o600 });
+    writePrivateFile(usageCachePath(), JSON.stringify(cache, null, 2) + '\n');
   } catch {
     /* ignore */
   }

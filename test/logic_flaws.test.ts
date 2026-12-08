@@ -3,7 +3,7 @@
  * Fake keyring (file store) and fake agy (`snapshotFor`, `launchAgy`, process list); the
  * real keyring and the real agy are never touched.
  */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,6 +12,7 @@ import { main } from '../src/index.js';
 import * as keyring from '../src/keyring.js';
 import { renderSnapshot } from '../src/render.js';
 import { recordUsageSnapshots } from '../src/stats.js';
+import { saveConfig } from '../src/config.js';
 import type { Snapshot } from '../src/usage.js';
 import * as vault from '../src/vault.js';
 
@@ -215,5 +216,40 @@ describe('quota read from the cache', () => {
 
     expect(out).not.toMatch(/resets in/);
     expect(out).toContain('reset passed');
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('files under the vault directory', () => {
+  const mode = (path: string) => statSync(path).mode & 0o777;
+
+  it('end up private (dir 0700, files 0600) even when they existed with looser modes', async () => {
+    chmodSync(home, 0o755);
+    for (const name of ['profiles.json', 'config.json', 'usage_stats.json']) {
+      writeFileSync(join(home, name), name === 'profiles.json' ? readFileSync(join(home, name)) : '{}');
+      chmodSync(join(home, name), 0o644);
+    }
+    vi.spyOn(vault, 'snapshotFor').mockImplementation(async ({ email }) => quota(email, 0.5));
+
+    await main(['min', '7']);
+    await main(['use', '2']);
+    await main(['usage']);
+
+    expect(mode(home)).toBe(0o700);
+    for (const name of ['profiles.json', 'config.json', 'usage_stats.json']) expect(mode(join(home, name))).toBe(0o600);
+  });
+
+  it('are replaced whole or not at all: a failed write leaves the old file and says so', () => {
+    saveConfig({ minRemaining: 5 });
+    const index = readFileSync(join(home, 'profiles.json'), 'utf8');
+    const config = readFileSync(join(home, 'config.json'), 'utf8');
+    chmodSync(home, 0o500); // no new files can be created: the temp file write fails
+    try {
+      expect(() => vault.saveIndex({ version: 1, profiles: [] })).toThrow();
+      expect(() => saveConfig({ minRemaining: 9 })).toThrow();
+    } finally {
+      chmodSync(home, 0o700);
+    }
+    expect(readFileSync(join(home, 'profiles.json'), 'utf8')).toBe(index);
+    expect(readFileSync(join(home, 'config.json'), 'utf8')).toBe(config);
   });
 });
