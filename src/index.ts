@@ -893,10 +893,7 @@ async function resolveHealthiestProfile(
     throw new CredentialError('could not restore the previous live credential; it is kept in the `_switch` backup. Run: agyp doctor');
   }
 
-  const manual = new Set(index.profiles.filter((profile) => profile.manual).map((profile) => profile.email));
-  const usable = snapshots.filter(
-    (snapshot) => (usageScore(snapshot)?.fraction ?? 0) > minFraction && !manual.has(snapshot.email),
-  );
+  const usable = snapshots.filter((snapshot) => (usageScore(snapshot)?.fraction ?? 0) > minFraction);
   if (!usable.length) {
     const note = liveProfile?.manual
       ? `\n${liveProfile.label ?? liveProfile.email} is manual-only (agyp manual), so best never picks it.`
