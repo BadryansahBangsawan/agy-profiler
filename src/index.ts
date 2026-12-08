@@ -26,7 +26,7 @@ import { cmdOverview } from './overview.js';
 import { cachedSnapshot, cmdStats, findHealthiestProfile, printActiveProfile, recordUsageSnapshot, removeUsageSnapshot, type HealthiestProfileResult } from './stats.js';
 import { ALL_COMMAND_NAMES, COMMAND_ALIASES, findBestMatch, formatSuggestion, renamedCommand } from './suggest.js';
 import { appendSwitch, readSwitchLog, type SwitchTrigger } from './switchlog.js';
-import { usageScore, type Snapshot } from './usage.js';
+import { AccountSuspendedError, usageScore, type Snapshot } from './usage.js';
 import {
   PENDING_ACCOUNT, SWITCH_BACKUP_ACCOUNT, VAULT_SERVICE, activeEmail, delSecret, fingerprint,
   getSecret, indexPath, install, labelGroup, loadIndex, pickDefault, resolve, saveIndex,
@@ -501,6 +501,42 @@ function cacheNote(ageMs: number | undefined): string {
   return ageMs === undefined ? '' : ` (quota from cache, ${formatAge(ageMs)}; add --refresh for live data)`;
 }
 
+/**
+ * Run `agy usage` for the installed account. A ToS violation or suspension in its output
+ * freezes automatic switching (recorded once, printed once) before the error goes on.
+ */
+async function liveSnapshot(profile: ProfileMeta): Promise<Snapshot> {
+  try {
+    return await snapshotFor(profile);
+  } catch (err) {
+    if (err instanceof AccountSuspendedError) freezeAutoSwitch(err.email, err.reason);
+    throw err;
+  }
+}
+
+function freezeAutoSwitch(email: string, reason: string): void {
+  const config = loadConfig();
+  if (config.autoSwitchFrozen) return; // already frozen and already told
+  saveConfig({ ...config, autoSwitchFrozen: { at: now(), email, reason } });
+  console.error(
+    `${red('frozen')} ${bold(email)}: agy usage reports a terms violation or suspension (${reason}).\n` +
+      '  Automatic switching is frozen: agyp will not pick or switch accounts on its own.\n' +
+      "  To appeal, use Antigravity's appeal form (see the message agy shows).\n" +
+      '  After checking the account, resume automatic switching: agyp accept-risk',
+  );
+}
+
+/** While frozen, nothing picks an account automatically; picking one by hand still works. */
+function requireNotFrozen(): void {
+  const frozen = loadConfig().autoSwitchFrozen;
+  if (!frozen) return;
+  throw new UserError(
+    `automatic switching is frozen since ${frozen.at.slice(0, 10)}: agy usage reported a terms violation or suspension ` +
+      `for ${frozen.email} (${frozen.reason}).\nCheck that account, then resume: agyp accept-risk. ` +
+      'Meanwhile pick an account by hand: agyp use <account>',
+  );
+}
+
 async function checkProfileUsage(
   index: VaultIndex,
   profile: ProfileMeta,
@@ -519,7 +555,7 @@ async function checkProfileUsage(
   requireIdle(opts.guard);
 
   if (isActive) {
-    const snapshot = await snapshotFor(profile);
+    const snapshot = await liveSnapshot(profile);
     saveIndex(persistLiveFor(loadIndex(), profile.email, true));
     recordUsageSnapshot(snapshot);
     return snapshot;
@@ -557,7 +593,7 @@ async function checkProfileUsage(
     if (agy.readLiveRaw() !== raw) {
       throw new CredentialError(`could not install ${profile.email} for the quota check; nothing was saved. Check the keyring: agyp doctor`);
     }
-    const snapshot = await snapshotFor(profile);
+    const snapshot = await liveSnapshot(profile);
     saveIndex(persistLiveFor(loadIndex(), profile.email, false, fingerprint(agy.parseBlob(raw).token.refresh_token)));
     recordUsageSnapshot(snapshot);
     return snapshot;
@@ -637,6 +673,7 @@ async function resolveHealthiestProfile(
   if (index.profiles.length === 0) {
     throw new UsageError('no saved accounts yet. Save the one agy uses now: agyp adopt <label> --email <address>');
   }
+  requireNotFrozen();
 
   const enabled = index.profiles.filter((profile) => !profile.disabled && profile.email !== opts.excludeEmail);
   if (!enabled.length) throw new UsageError('no enabled accounts. Enable one first: agyp enable <account>');
@@ -677,6 +714,7 @@ async function resolveHealthiestProfile(
         if (healthiest) return { profile: activeProfile, healthiest, cachedAgeMs: oldestCacheAge(snapshots) };
       }
     } catch (err) {
+      if (err instanceof AccountSuspendedError) throw err;
       warn(`could not read quota for ${activeProfile.email}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
@@ -692,6 +730,7 @@ async function resolveHealthiestProfile(
         }),
       );
     } catch (err) {
+      if (err instanceof AccountSuspendedError) throw err;
       warn(`could not read quota for ${profile.email}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
@@ -1155,8 +1194,10 @@ async function cmdAcceptRisk(yes: boolean): Promise<void> {
       return;
     }
   }
-  saveConfig({ ...loadConfig(), riskAcceptedAt: now() });
+  const { autoSwitchFrozen: frozen, ...config } = loadConfig();
+  saveConfig({ ...config, riskAcceptedAt: now() });
   console.log(`${green('accepted')} (once; recorded in ${configPath()})`);
+  if (frozen) console.log(`automatic switching resumed (it was frozen for ${frozen.email} since ${frozen.at.slice(0, 10)})`);
 }
 
 /** Write every saved account and its credential to a new passphrase-encrypted file. */

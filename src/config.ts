@@ -33,6 +33,11 @@ export interface Config {
   riskAcceptedAt?: string;
   /** When every account was last checked live. */
   lastAllCheckAt?: string;
+  /**
+   * Set when `agy usage` reported a ToS violation or a suspension: automatic switching stops
+   * until the owner checks the account and runs `agyp accept-risk`.
+   */
+  autoSwitchFrozen?: { at: string; email: string; reason: string };
 }
 
 export function configPath(): string {
@@ -53,10 +58,17 @@ export function loadConfig(): Config {
   const time = (value: unknown) => (typeof value === 'string' && !Number.isNaN(Date.parse(value)) ? value : undefined);
   const riskAcceptedAt = time(raw.riskAcceptedAt);
   const lastAllCheckAt = time(raw.lastAllCheckAt);
+  const frozen = raw.autoSwitchFrozen as Partial<NonNullable<Config['autoSwitchFrozen']>> | undefined;
+  const frozenAt = time(frozen?.at);
+  const autoSwitchFrozen =
+    frozenAt && typeof frozen?.email === 'string' && typeof frozen.reason === 'string'
+      ? { at: frozenAt, email: frozen.email, reason: frozen.reason }
+      : undefined;
   return {
     minRemaining: isValidPercent(raw.minRemaining) ? raw.minRemaining : DEFAULT_MIN_REMAINING,
     ...(riskAcceptedAt ? { riskAcceptedAt } : {}),
     ...(lastAllCheckAt ? { lastAllCheckAt } : {}),
+    ...(autoSwitchFrozen ? { autoSwitchFrozen } : {}),
   };
 }
 
