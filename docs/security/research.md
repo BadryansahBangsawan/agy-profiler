@@ -169,3 +169,28 @@ less: fewer live quota probes, a slower `usage --all`, no switching without a co
 one-time acknowledgement of the risk. Anything that would hide multi-account use from Google
 (fingerprint or client spoofing, IP rotation, human-like timing jitter, header masking) is out
 of scope and was not built.
+
+### Switching at launch (0.8.0)
+
+Further forum replies, none from a flagged Google employee: a moderator (July 2026) wrote that
+"switching between two active, paid accounts to manage token usage is not considered a
+violation" and warned against secondary accounts from a "discounted or shared pool"
+([forum 174378](https://discuss.ai.google.dev/t/is-switching-google-antigravity-accounts-a-tos-violation/174378)).
+Google-voiced replies without a staff flag accept manual switching between paid accounts
+"without automated account-rotation scripts"
+([forum 190436](https://discuss.ai.google.dev/t/google-antigravity-using-two-separate-paid-google-ai-pro-accounts/190436))
+and call an orchestrator that rotates Pro accounts "to bypass quota limits" a violation
+([forum 185460](https://discuss.ai.google.dev/t/one-person-several-paid-google-ai-pro-accounts-may-a-local-orchestrator-use-them-with-the-official-agy-cli/185460)).
+Two later requests for a ruling on manual switching (30 November and 5 December 2026) have
+no answer.
+
+Free trials carry more risk: the general [Google Terms of Service](https://policies.google.com/terms?hl=en)
+forbid "creating fake accounts" and "bypassing our systems or protective measures", the
+[Google One terms](https://one.google.com/terms-of-service?hl=en) set "eligibility criteria" for
+trials, and other providers limit one person to one free account
+([GitHub ToS](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service)).
+
+So the launch check offers a switch only with one `[y/N]` per switch, inside the account's
+group, from cached quota, under a per-group cap; the owner's trial accounts are marked manual-only; and a
+suspension signal freezes every automatic pick. The official ways to get more quota (AI credit
+overages with `"useG1Credits": true`, or a plan upgrade) are named when no account is left.

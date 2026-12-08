@@ -1,6 +1,6 @@
 # agyp threat model
 
-Written for 0.7.0 (2026-12-08). Sources for every external fact are in
+Written for 0.7.0 (2026-12-08); the ToS table is updated for 0.8.0 (2026-12-08). Sources for every external fact are in
 [research.md](research.md). The audit behind it was a source-only security review
 (quick profile: one hunter wave, one coverage critic, one verifier per candidate) of
 commit c7269da; it is a partial pass, not complete coverage.
@@ -60,15 +60,20 @@ commit c7269da; it is a partial pass, not complete coverage.
 Terms: [Google Antigravity Additional Terms](https://antigravity.google/terms), sections 6(a)-(c).
 Risk is the chance that the behaviour breaks the terms or triggers anti-abuse action.
 
-| Behaviour | What the terms say | Risk | What 0.7.0 does |
+| Behaviour | What the terms say | Risk | What agyp does |
 | --- | --- | --- | --- |
 | Stores agy's OAuth credential blob and moves it into agy's slot | 6(a) bans using credentials "(such as OAuth tokens)" in third-party software outside the official runtime. agyp never sends the token anywhere; the official runtime uses it. | Medium (gray area) | Unchanged, disclosed, accepted once by the owner |
 | Reads quota through `agy usage --json` | Headless CLI use of the unmodified runtime is permitted | Low | Others cached 30 min instead of 5 |
 | Installs other accounts briefly to read their quota (`usage --all`, `usage --refresh`, `use best --refresh`, `refresh`) | Not addressed; anti-abuse may read it as rotation | High | A live check of every account at most once per 30 min, with a warning; longer cache so `use best` reuses it |
 | Switches to another account when the active one runs out (`use best`, `run best`) | One person, several accounts: not addressed by the terms; secondary reports say concurrent use looks like pooling | High | Only on the owner's command; sticky (switches only at the reserve); stays inside the label group; refuses while agy runs |
+| Switch offered when agy is opened on an account at the reserve (launch check, 0.8.0) | Closest to the "automated account rotation" forum replies reject | High | One `[y/N]` per switch; same group only; cached quota only, no live probe of other accounts; capped at the group's eligible accounts minus one per 5 h; blocked while another agy or the Antigravity app runs or AI credits are on; never mid-session |
+| Free trial accounts in automatic rotation | Google ToS: no fake accounts, no bypassing protective measures; trials have eligibility criteria | High | `agyp manual` keeps them out of every automatic pick; the owner's trials are manual-only |
+| Continuing after a suspension signal | One appeal per account (forum moderator) | High | A failed `agy usage` reporting a ToS violation or suspension freezes every automatic pick until the owner runs `agyp accept-risk` |
 | Background or scheduled switching | n/a | n/a | None exists: no timer, daemon or launch agent (checked in source) |
 | Several people using one set of accounts | 6(c) bans sharing or pooling entitlements across users | Violation | Not supported; the notice says own accounts only |
 | Modifies agy or proxies its model | 6(b) | None | agyp starts the unmodified agy; the browser shim only picks the browser for sign-in |
+
+Every real switch is logged locally in `switch_log.jsonl` (0600, never sent) so the owner sees the pattern. Sources for the 0.8.0 rows are in [research.md §4](research.md#4-google-antigravity-terms).
 
 Out of scope and not built: anything that would hide multi-account use from Google
 (client or device fingerprint changes, IP or proxy rotation, human-like random timing,

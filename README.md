@@ -33,6 +33,7 @@ pro2@example.com
 - **Official Quota Inspection**: Read quota with `agy usage --json`; no Antigravity OAuth token is sent to Google by `agyp`. Quota cache: the active account 1 min, others 30 min, and `--all` checks every profile by temporarily installing it (at most once per 30 min).
 - **One Overview**: `agyp` with no arguments shows the active account, every account's lowest quota, whether `agy` is running, and the one command that fits next.
 - **Sticky Auto-Switch**: `agyp use best` keeps the active account while its lowest quota bucket across all groups stays above the global reserve (`agyp min`, 5% by default). It only checks and switches to another account when the active one falls to the reserve or below, and stays inside the active profile's label group: `TRIAL-1` only moves to other `TRIAL-*` accounts, `PRO-1` only to other `PRO-*` accounts. Labels without a trailing number select from every profile. When no profile in the group is above the reserve, it stays put, prints the earliest reset, and exits with code 3; `agyp run best` then does not launch `agy`.
+- **Launch Check**: with `alias agy='agyp run --'`, opening `agy` on an account at or below the reserve asks once `[y/N]` to move to the account with the most quota left in the same group, then starts `agy`. It uses cached quota only, never switches in the background, and has a cap. See [Auto-switch at launch](#auto-switch-at-launch).
 - **Isolated Authentication**: Launch new logins in dedicated Chrome guest windows to prevent session collision with your system browser.
 - **Credential Integrity**: Fingerprints match credentials to profiles without calling Google identity services; refreshed tokens are written back on session exit.
 - **Process Safety**: Switching commands refuse while `agy` is running and list its processes; one vault lock lets only one switching command run at a time; an interrupted quota check (Ctrl+C, a crash) puts the original account back.
@@ -120,6 +121,7 @@ agyp
 | Situation | Command |
 | --- | --- |
 | See who is active and how much quota everyone has | `agyp` |
+| Open `agy` and let agyp offer a switch when the account is at the reserve | `alias agy='agyp run --'` once in `~/.zshrc`, then open `agy` as usual and answer the `[y/N]` question |
 | `agy` ran out of quota (agy started by you or a pane, e.g. Herdr) | close `agy`, then `agyp use best --refresh`, then start `agy` again |
 | `agy` ran out of quota and you want `agy` started here | `agyp run best --refresh` |
 | Pick an account by hand (any group, ignores the reserve) | `agyp use <account>` |
@@ -157,6 +159,31 @@ The backup holds every saved account and its credential, encrypted with your pas
 
 If a token leaks, revoke Antigravity's access at [myaccount.google.com/connections](https://myaccount.google.com/connections) for that account (changing the password is not enough), then `agyp remove <account> --yes` and `agyp login <label> --email <address>`. Details: [SECURITY.md](SECURITY.md#if-a-token-leaks).
 
+## Auto-switch at launch
+
+Add the alias once (zsh or bash):
+
+```bash
+alias agy='agyp run --'
+```
+
+Every interactive `agy` then goes through plain `agyp run`. When the active account's lowest quota bucket is above the reserve, `agy` starts and nothing is printed. At or below it, agyp asks once:
+
+```text
+PRO-3 is at 4% (resets in 2h 5m (Tue 8 Dec, 23:12 GMT+9)). Switch to PRO-1 (62% or more, data 3h 0m old)? [y/N]
+```
+
+`y` switches exactly like `agyp use PRO-1` and starts `agy`; anything else, Ctrl-D included, starts `agy` on the current account and prints the earliest reset and the official options (AI credits overages, a plan upgrade).
+
+- **Quota.** The active account is read from the one-minute cache, or with one live `agy usage` of the active account. Other accounts are never checked live here: an inactive account only gains quota, so its cached value is a lower bound, and a bucket whose reset time has passed counts as refilled. An account that was used after its last snapshot counts as having no data and is offered only as a last resort.
+- **No switch when** another `agy` or the Antigravity app runs, `"useG1Credits": true` is set in agy's `settings.json` (credits cover the overflow), automatic switching is frozen, the active account is manual-only, or the cap is reached: the eligible accounts in the group minus one automatic switches per five hours (two for three PRO accounts).
+- **Manual-only accounts.** `agyp manual TRIAL-1` keeps an account out of every automatic pick (`use best`, `run best`, `disable`'s replacement, the launch check, the stats recommendation). `agyp use TRIAL-1` still works; `agyp list` shows `[manual]`; `agyp manual TRIAL-1 --off` undoes it. Free trial accounts belong here.
+- **Freeze.** If a failed `agy usage` reports a ToS violation or a suspension, agyp freezes every automatic pick and prints the account and the appeal path once. Check the account, then `agyp accept-risk` resumes.
+- **Log.** Every real change of the active account, manual or automatic, is one line in `~/.agy-profiler/switch_log.jsonl`; `agyp log` shows the last 20.
+- Print mode (`-p`), `--help`, `--version`, agy subcommands and non-interactive runs start `agy` untouched. If the switch fails after `y` (busy vault, missing credential), `agy` still starts on the current account.
+
+The risk acknowledgement is asked at the first switch, not at launch. The research behind these rules is summarised in [docs/security/threat-model.md](docs/security/threat-model.md#tos-risk-by-behaviour).
+
 ## Command Workflows: `use` vs `run`
 
 - **`agyp use <account|best>`**: Updates the active credential in the OS keyring and exits. `agy` is not launched. The next `agy` you start (any terminal, pane or editor) uses this account until you switch again.
@@ -170,14 +197,17 @@ If a token leaks, revoke Antigravity's access at [myaccount.google.com/connectio
 | `agyp use best [--refresh]` | Keep the active account while it is above the reserve, otherwise switch within its label group; exit 3 when none qualifies |
 | `agyp use <account>` | Make a saved account active; ignores group and reserve |
 | `agyp run best [--refresh] [-- args]` | `use best`, then start `agy`; `agy` is not started when none qualifies |
-| `agyp run [account] [-- args]` | Start `agy` as that account (or the active one) and save its token back on exit |
+| `agyp run [-- args]` | Start `agy` on the active account with the launch check, and save its token back on exit |
+| `agyp run <account> [-- args]` | Start `agy` as that account and save its token back on exit |
 | `agyp usage [account] [--all] [--refresh]` | Quota through `agy usage --json`; default: active live (1 min cache), others cached. A live check of every account runs at most once per 30 min |
 | `agyp doctor` | Health checks: keyring, `agy` on `PATH`, saved accounts, running `agy`, interrupted switch |
 | `agyp adopt <label> --email <address>` | Save the account `agy` is signed in to now |
 | `agyp login <label> --email <address> [-d]` | Start `agy` without a credential, sign in, and save the result |
-| `agyp list [--json]` | Saved accounts, `●` marks the active one |
+| `agyp list [--json]` | Saved accounts, `●` marks the active one, `[manual]` the manual-only ones |
 | `agyp label <account> [new-label \| --clear]` | Show, set, or clear a label |
 | `agyp disable <account>` / `agyp enable <account>` | Keep an account out of auto-switch and stats, or back in. Disabling the active account switches to the best enabled one above the reserve first; refused when none qualifies |
+| `agyp manual <account> [--off]` | Mark an account manual-only (never picked automatically), or clear the mark |
+| `agyp log [--json]` | The last 20 account switches |
 | `agyp remove <account> [--yes]` | Delete a saved account and its stored credential; asks first, or needs `--yes` outside a terminal |
 | `agyp backup <file>` | Write every saved account to a new passphrase-encrypted file |
 | `agyp restore <file> [--replace]` | Add the accounts from a backup to the keyring; `--replace` overwrites a different saved credential for the same email |
@@ -240,7 +270,7 @@ When `agy` runs, it refreshes access tokens and writes updates directly to the O
 
 Because an active `agy` session periodically rewrites its keyring entry upon token refresh, modifying credentials while `agy` is running would allow the existing process to overwrite the newly activated profile. `agyp` lists processes whose executable is named `agy` (not `agyp`, not other tools that mention agy in their arguments; `agy`'s own `--bg-updater` is ignored) and refuses to switch while one runs. The refusal lists each process and its terminal. Only `--ignore-running-agy` bypasses it. The Antigravity editor does not run an `agy` executable and is not detected.
 
-Commands that change the vault or the live credential (`use`, `run`, `login`, `adopt`, `usage`, `refresh`, `label`, `enable`, `disable`, `remove`, `backup`, `restore`) take an exclusive lock, `~/.agy-profiler/.lock`, holding the owner's pid. A second such command exits with code 6 and the command to retry; a lock whose process is gone is taken over. `agyp run` releases the lock while `agy` runs and takes it again to save the token back. Read-only commands do not wait for the lock.
+Commands that change the vault or the live credential (`use`, `run`, `login`, `adopt`, `usage`, `refresh`, `label`, `enable`, `disable`, `remove`, `backup`, `restore`, `manual`) take an exclusive lock, `~/.agy-profiler/.lock`, holding the owner's pid. A second such command exits with code 6 and the command to retry; a lock whose process is gone is taken over. `agyp run` releases the lock while `agy` runs and takes it again to save the token back. Read-only commands do not wait for the lock.
 
 ### Quota Resolution and Grouping
 
@@ -261,8 +291,9 @@ Model availability and names evolve over time. `agyp` hardcodes no model identif
 | --- | --- |
 | Profile tokens | OS keyring (service `agy-profiler`), or file fallback in `~/.agy-profiler/secrets/` (0600) |
 | Profile metadata | `~/.agy-profiler/profiles.json` (0600; emails, labels, fingerprints) |
-| Settings | `~/.agy-profiler/config.json` (0600; `minRemaining` reserve, `riskAcceptedAt`, `lastAllCheckAt`) |
+| Settings | `~/.agy-profiler/config.json` (0600; `minRemaining` reserve, `riskAcceptedAt`, `lastAllCheckAt`, `autoSwitchFrozen`) |
 | Quota usage cache | `~/.agy-profiler/usage_stats.json` (0600; snapshots and per-account fetch times) |
+| Switch log | `~/.agy-profiler/switch_log.jsonl` (0600; time, from, to, trigger and quota of the last 500 switches; never sent anywhere) |
 | Model catalog cache | `~/.agy-profiler/models.json` (0600) |
 | Vault lock | `~/.agy-profiler/.lock` (0600; pid of the running switching command) |
 | Temporary switch backup | OS keyring account `agy-profiler:_switch`, only while a quota check has another profile installed; `_pending` during a login |
@@ -294,7 +325,8 @@ Safer setups, in order:
 
 What `agyp` does to keep the risk down, by doing less:
 
-- It switches only when you run a switching command. There is no background monitor, timer, or scheduled switch.
+- It switches only when you run a switching command, or when you open `agy` through the alias and answer `y`. There is no background monitor, timer, or scheduled switch, and no switch mid-session.
+- Automatic picks at launch are capped (eligible accounts in the group minus one per five hours), never check other accounts live, skip manual-only accounts (keep free trials manual-only), and freeze on the first ToS-violation or suspension signal. Every switch is logged locally.
 - `use best`/`run best` stay on the active account until it reaches the reserve, and stay inside its label group.
 - Other accounts' quota is cached for 30 minutes, and a live check of every account (`usage --all`) runs at most once per 30 minutes, with a warning.
 - The first switching command shows the risk and asks you to accept it once (`agyp accept-risk`; `AGYP_ACCEPT_RISK=1` for tools without a terminal).

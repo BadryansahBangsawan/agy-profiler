@@ -35,3 +35,9 @@ Nothing switches in the background, mid-session, or without that confirmation.
 
 **Out of scope:** background or scheduled switching, switching mid-session, live checks of
 inactive accounts on the launch path, delays or jitter, anything that hides multi-account use.
+
+**Implementation notes (0.8.0).** A blocked launch reads only the cache and never waits for a live
+check. The freeze blocks every automatic pick (`use best`, `run best`, `disable`'s replacement),
+not only the launch check. An account used after its last snapshot counts as having no data. A
+failed switch after `y` (busy vault, missing credential) warns and starts agy on the current
+account. The cap counts only switches into the active group.
