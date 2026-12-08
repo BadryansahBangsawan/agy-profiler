@@ -9,7 +9,7 @@
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { constants as osConstants, homedir } from 'node:os';
 import { join } from 'node:path';
 import { writeFileAtomic } from './fsutil.js';
 import * as keyring from './keyring.js';
@@ -273,10 +273,12 @@ export function runAgyQuiet(
   });
 }
 
-/** Run `agy` attached to this terminal. Returns its exit code. */
+/** Run `agy` attached to this terminal. Returns its exit code; 128 + signal when it was killed. */
 export function launchAgy(args: string[], env?: NodeJS.ProcessEnv): number {
   const exe = agyPath() ?? 'agy';
   const r = spawnSync(exe, args, { stdio: 'inherit', env });
   if (r.error) throw new Error(`could not launch agy: ${r.error.message}`);
-  return r.status ?? 0;
+  if (r.status !== null) return r.status;
+  const signal = r.signal ? osConstants.signals[r.signal] : undefined;
+  return signal ? 128 + signal : 1;
 }
