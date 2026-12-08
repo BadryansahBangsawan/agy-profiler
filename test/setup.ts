@@ -13,3 +13,6 @@ process.env.AGYP_HOME = join(root, 'vault');
 process.env.GEMINI_CLI_DATA_DIR = join(root, 'agy');
 
 afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+// The one-time risk acknowledgement is tested in tos.test.ts; every other test has accepted it.
+process.env.AGYP_ACCEPT_RISK = '1';

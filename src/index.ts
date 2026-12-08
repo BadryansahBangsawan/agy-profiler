@@ -15,13 +15,13 @@ import * as agy from './agy.js';
 import { AgyRunningError, CredentialError, EXIT, UsageError, UserError, parseArgs } from './args.js';
 import { guestBrowserEnv } from './browser.js';
 import { describeDiff, loadCatalog, parseAgyModels, removeCatalog, trackCatalog } from './catalog.js';
-import { ACTIVE_CACHE_MS, OTHERS_CACHE_MS, configPath, loadConfig, parseMinRemaining, saveConfig } from './config.js';
+import { ACTIVE_CACHE_MS, ALL_CHECK_INTERVAL_MS, OTHERS_CACHE_MS, configPath, loadConfig, parseMinRemaining, saveConfig } from './config.js';
 import { decryptBackup, encryptBackup } from './backup.js';
 import { COMMAND_HELP, HELP, HELP_TOPIC } from './help.js';
 import * as prompt from './prompt.js';
 import * as keyring from './keyring.js';
 import { tryLock, withLock } from './lock.js';
-import { bold, cyan, dim, formatAge, formatReset, green, red, renderSnapshot, spinner, yellow } from './render.js';
+import { bold, cyan, dim, formatAge, formatReset, green, humanDuration, red, renderSnapshot, spinner, yellow } from './render.js';
 import { cmdOverview } from './overview.js';
 import { cachedSnapshot, cmdStats, findHealthiestProfile, printActiveProfile, recordUsageSnapshot, removeUsageSnapshot, type HealthiestProfileResult } from './stats.js';
 import { ALL_COMMAND_NAMES, COMMAND_ALIASES, findBestMatch, formatSuggestion, renamedCommand } from './suggest.js';
@@ -842,6 +842,23 @@ async function cmdUsage(
   const active = activeEmail(index);
   const targetProfile = target ? resolve(index, target) : undefined;
   const targets = targetProfile ? [targetProfile] : index.profiles;
+
+  // A live check of every account installs each one in turn. Keep that rare.
+  if (!targetProfile && (allFlag || refresh) && index.profiles.length > 1) {
+    const last = loadConfig().lastAllCheckAt;
+    const waitMs = last ? Date.parse(last) + ALL_CHECK_INTERVAL_MS - Date.now() : 0;
+    if (waitMs > 0) {
+      warn(
+        `every account was checked live ${formatAge(Date.now() - Date.parse(last!))}; to keep account switching rare, ` +
+          `next live check of every account in ${humanDuration(waitMs)}. The others show cached quota.`,
+      );
+      allFlag = false;
+      refresh = false;
+    } else {
+      warn('checking every account live installs each one in turn; Google may read frequent switching as account rotation (README: "Terms and risk"). Use it sparingly.');
+      if (!agy.agyRunning() || guard.ignoreRunning) saveConfig({ ...loadConfig(), lastAllCheckAt: now() });
+    }
+  }
   const liveFor = (profile: ProfileMeta) => Boolean(targetProfile) || allFlag || refresh || profile.email === active;
 
   const stop = spinner(
@@ -1067,6 +1084,37 @@ async function cmdRemove(target: string, yes: boolean): Promise<void> {
   console.log(`${green('removed')} ${profileEmail}`);
 }
 
+const RISK_NOTICE = `agyp switches agy between your accounts by swapping the credential agy stores.
+Google's Antigravity terms forbid using its OAuth credentials in third-party software
+(6(a)) and sharing or pooling entitlements across users (6(c)), and say nothing about
+one person switching accounts. Google's anti-abuse systems may read frequent switching
+as account rotation and suspend Antigravity access. Use only your own accounts, switch
+when one runs out, and keep switching rare. Details: README "Terms and risk".`;
+
+/** Commands that swap agy's credential run only after the owner accepted the risk once. */
+async function requireRiskAccepted(): Promise<void> {
+  if (loadConfig().riskAcceptedAt || process.env.AGYP_ACCEPT_RISK === '1') return;
+  if (!process.stdin.isTTY) {
+    throw new UsageError(`${RISK_NOTICE}\n\nThis command switches accounts. Read the above once, then accept it in a terminal: agyp accept-risk`);
+  }
+  console.error(RISK_NOTICE);
+  if (!(await confirm('Accept this and continue?'))) throw new UsageError('not accepted; nothing was changed');
+  saveConfig({ ...loadConfig(), riskAcceptedAt: now() });
+}
+
+async function cmdAcceptRisk(yes: boolean): Promise<void> {
+  console.log(RISK_NOTICE);
+  if (!yes) {
+    if (!process.stdin.isTTY) throw new UsageError('accept-risk: confirm in a terminal, or add --yes');
+    if (!(await confirm('Accept this?'))) {
+      console.log('not accepted; switching commands stay blocked');
+      return;
+    }
+  }
+  saveConfig({ ...loadConfig(), riskAcceptedAt: now() });
+  console.log(`${green('accepted')} (once; recorded in ${configPath()})`);
+}
+
 /** Write every saved account and its credential to a new passphrase-encrypted file. */
 async function cmdBackup(file: string): Promise<void> {
   const index = loadIndex();
@@ -1288,7 +1336,14 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     return fn();
   };
 
+  const switches =
+    ['login', 'disable', 'refresh', 'use', 'run', 'auto', 'autorun'].includes(primaryCommand) ||
+    (primaryCommand === 'usage' && (flags.has('all') || refresh || Boolean(target)));
+  if (switches) await requireRiskAccepted();
+
   switch (primaryCommand) {
+    case 'accept-risk':
+      return cmdAcceptRisk(flags.has('yes'));
     case 'adopt':
       return locked('adopt', () => cmdAdopt(label, email));
     case 'login':
