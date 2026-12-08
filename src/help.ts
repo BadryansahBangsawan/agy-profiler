@@ -22,6 +22,7 @@ ${bold('ACCOUNTS')}
   agyp list                              Saved accounts (● = active)
   agyp label <account> <new-label>       Rename; labels like PRO-1, TRIAL-2 form groups
   agyp disable|enable <account>          Keep an account out of auto-switch, or back in
+  agyp manual <account> [--off]          Manual-only: auto-switch never picks it (TRIAL-1)
   agyp remove <account>                  Delete a saved account and its credential
   agyp backup <file> / restore <file>    Passphrase-encrypted copy of every saved account
 
@@ -29,7 +30,8 @@ ${bold('LESS OFTEN')}
   agyp min [percent]       Reserve every account keeps before auto-switch leaves it (default ${DEFAULT_MIN_REMAINING}%)
   agyp stats               Cached quota summary and recommended account
   agyp status              Active account and token state
-  agyp run [account]       Start agy as an account, without auto-pick
+  agyp run [account]       Start agy (plain run: asks once [y/N] to switch at the reserve)
+  agyp log [--json]        The last 20 account switches
   agyp refresh [account]   Let agy refresh an account's token (through agy usage)
   agyp update              Update agy and report model changes
   agyp accept-risk         Read the terms risk of switching; asked once before the first switch
@@ -69,7 +71,17 @@ export const COMMAND_HELP: Record<string, string> = {
   run: `${bold('agyp run')} - Switch, then start agy attached to this terminal
 
   agyp run best [--refresh] [-- <agy args>]   Auto-pick as in "agyp use best", then start agy
-  agyp run [account] [-- <agy args>]          Start agy as that account (or the active one)
+  agyp run <account> [-- <agy args>]          Start agy as that account
+  agyp run [-- <agy args>]                    Start agy on the active account, with the launch check
+
+  Launch check (plain run, interactive agy in a terminal; alias agy='agyp run --'): when the
+  active account is at or below the reserve, agyp asks once [y/N] to switch to the account with
+  the most quota left in the same group (from cached quota; it never checks other accounts live).
+  No, no candidate, another agy or the Antigravity app running, "useG1Credits" on, a frozen
+  auto-switch, a manual-only active account, or the cap (accounts in the group - 1 automatic
+  switches per 5 hours): agy starts on the current account and agyp prints the earliest reset.
+  Print mode (-p), --help, --version and agy subcommands start agy untouched. Nothing switches
+  in the background or mid-session.
 
   Everything after -- goes to agy unchanged. When agy exits, the token it used is saved
   back to the account that owns it, and agyp exits with agy's exit code. If no account
@@ -190,6 +202,21 @@ export const COMMAND_HELP: Record<string, string> = {
 
   Runs "agy usage" for the account (installing it briefly if it is not active) so agy
   refreshes its token, then saves it. ${RUNNING_AGY}`,
+
+  manual: `${bold('agyp manual')} - Mark an account manual-only, or clear the mark
+
+  agyp manual <account>         use best, run best, disable and the launch check never pick it
+  agyp manual <account> --off   Let auto-switch pick it again
+
+  agyp use <account> still picks it. agyp list shows [manual]. No credential changes.`,
+
+  log: `${bold('agyp log')} - The last 20 account switches
+
+  agyp log [--json]
+
+  Every real change of the active account (use, use best, run, run best, disable, login,
+  launch) is one line in ~/.agy-profiler/switch_log.jsonl: time, from, to, trigger, quota.
+  Quota checks that install an account briefly are not switches. Nothing is sent anywhere.`,
 
   update: `${bold('agyp update')} - Update agy and report model lineup changes
 
