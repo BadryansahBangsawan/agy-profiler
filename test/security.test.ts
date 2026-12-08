@@ -1,0 +1,107 @@
+/**
+ * Regression tests for the security hardening in 0.7.0. Each test failed on 0.6.1.
+ * Fake keyring (an in-memory map or a file store) and fake agy; the real keyring and
+ * the real agy are never touched.
+ */
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as agy from '../src/agy.js';
+import { main } from '../src/index.js';
+import * as keyring from '../src/keyring.js';
+import type { Snapshot } from '../src/usage.js';
+import * as vault from '../src/vault.js';
+
+const emails = ['a@example.com', 'b@example.com', 'c@example.com'];
+const blob = (email: string) => JSON.stringify({ token: { refresh_token: email, access_token: 'old' }, extra: 1 });
+const quota = (email: string, fraction = 0): Snapshot => ({
+  email,
+  models: [],
+  quotaGroups: [
+    {
+      displayName: 'Quota',
+      buckets: [{ bucketId: 'weekly', displayName: 'Weekly', window: 'weekly', remainingFraction: fraction }],
+    },
+  ],
+});
+
+let home: string;
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), 'agyp-sec-'));
+  vi.stubEnv('AGYP_HOME', home);
+  vi.stubEnv('GEMINI_CLI_DATA_DIR', home);
+  vi.stubEnv('NO_COLOR', '1');
+  vi.spyOn(agy, 'agyRunning').mockReturnValue(false);
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  rmSync(home, { recursive: true, force: true });
+});
+
+/** A working OS keyring, backed by a map. */
+function workingKeyring(): Map<string, string> {
+  const store = new Map<string, string>();
+  vi.stubEnv('AGY_CLI_FORCE_FILE_TOKEN_STORAGE', '');
+  vi.spyOn(keyring, 'get').mockImplementation((service, account) => store.get(`${service}/${account}`) ?? null);
+  vi.spyOn(keyring, 'set').mockImplementation((service, account, secret) => {
+    store.set(`${service}/${account}`, secret);
+  });
+  vi.spyOn(keyring, 'del').mockImplementation((service, account) => {
+    store.delete(`${service}/${account}`);
+  });
+  return store;
+}
+
+/** No usable keyring: agy and agyp both fall back to files. */
+function fileStore(): void {
+  vi.stubEnv('AGY_CLI_FORCE_FILE_TOKEN_STORAGE', '1');
+  vi.spyOn(keyring, 'get').mockReturnValue(null);
+  vi.spyOn(keyring, 'set').mockImplementation(() => { throw new Error('test file store'); });
+  vi.spyOn(keyring, 'del').mockImplementation(() => { throw new Error('test file store'); });
+}
+
+function seed(labels: string[] = ['PRO-1', 'PRO-2', 'PRO-3']): void {
+  vault.saveIndex({
+    version: 1,
+    profiles: emails.map((email, i) => ({ email, addedAt: '', fingerprint: vault.fingerprint(email), label: labels[i] })),
+  });
+  for (const email of emails) vault.setSecret(email, blob(email));
+  agy.writeLive(blob(emails[0]!));
+}
+
+describe('the live credential at rest', () => {
+  it('keeps no plaintext copy of the live credential when the keyring holds it', () => {
+    const store = workingKeyring();
+
+    agy.writeLive(blob(emails[1]!));
+
+    expect(store.get(`${agy.AGY_SERVICE}/${agy.AGY_ACCOUNT}`)).toBe(blob(emails[1]!));
+    expect(existsSync(agy.liveTokenFilePath())).toBe(false);
+    expect(agy.readLiveRaw()).toBe(blob(emails[1]!));
+  });
+
+  it('removes a plaintext copy left by an older agyp once the keyring holds the live credential', () => {
+    workingKeyring();
+    writeFileSync(agy.liveTokenFilePath(), blob(emails[0]!), { mode: 0o600 });
+
+    agy.writeLive(blob(emails[1]!));
+
+    expect(existsSync(agy.liveTokenFilePath())).toBe(false);
+    expect(agy.readLiveRaw()).toBe(blob(emails[1]!));
+  });
+
+  it('still writes the token file when the keyring is unavailable or agy is forced to file storage', () => {
+    fileStore();
+
+    agy.writeLive(blob(emails[2]!));
+
+    expect(readFileSync(agy.liveTokenFilePath(), 'utf8')).toBe(blob(emails[2]!));
+    expect(agy.readLiveRaw()).toBe(blob(emails[2]!));
+  });
+});
