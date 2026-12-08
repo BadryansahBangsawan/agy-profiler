@@ -253,3 +253,22 @@ describe.skipIf(process.platform === 'win32')('files under the vault directory',
     expect(readFileSync(join(home, 'config.json'), 'utf8')).toBe(config);
   });
 });
+
+describe('agy process detection', () => {
+  it('finds agy by its executable name, also under a path with spaces, and nothing else', () => {
+    const ps = [
+      '  2387 ttys011  agy',
+      '  2772 ??       /Volumes/My Disk/tools/agy',
+      '  3001 ttys004  /Users/me/.local/bin/agyp',
+      '  3002 ??       /Users/me/apps/onebridge/onebridge',
+      '  3003 ttys005  vim',
+      '  3004 ??       /Applications/Antigravity.app/Contents/MacOS/Electron',
+      '',
+    ].join('\n');
+
+    expect(agy.agyPidsIn(ps)).toEqual([
+      { pid: 2387, tty: 'ttys011' },
+      { pid: 2772, tty: undefined },
+    ]);
+  });
+});

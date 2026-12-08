@@ -124,7 +124,12 @@ export function clearLive(): void {
  * while it runs.
  */
 export function agyRunning(): boolean {
-  return agyProcesses().some((cmd) => !isBgUpdater(cmd));
+  return runningAgy().length > 0;
+}
+
+/** The agy processes that hold a credential (every agy except the background updater). */
+export function runningAgy(): AgyProcess[] {
+  return agyProcesses().filter((proc) => !isBgUpdater(proc.args));
 }
 
 /**
@@ -133,15 +138,22 @@ export function agyRunning(): boolean {
  * update lock, so `agy update` fails with "update already in progress" until it exits.
  */
 export function agyUpdating(): boolean {
-  return agyProcesses().some(isBgUpdater);
+  return agyProcesses().some((proc) => isBgUpdater(proc.args));
 }
 
 export function isBgUpdater(commandLine: string): boolean {
   return /\s--bg-updater\b/.test(commandLine);
 }
 
-/** Command lines of every running agy process. */
-function agyProcesses(): string[] {
+export interface AgyProcess {
+  pid: number;
+  /** Terminal it runs in (e.g. a Herdr pane); undefined when detached. */
+  tty?: string;
+  args: string;
+}
+
+/** Every running agy process. */
+function agyProcesses(): AgyProcess[] {
   if (process.platform === 'win32') {
     // Fast path: if tasklist finds no agy.exe, return [] instantly (~30ms)
     // without spawning powershell.exe (~600ms).
@@ -155,21 +167,42 @@ function agyProcesses(): string[] {
 
     const r = spawnSync(
       'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `Get-CimInstance Win32_Process -Filter "Name='agy.exe'" | ForEach-Object CommandLine`],
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `Get-CimInstance Win32_Process -Filter "Name='agy.exe'" | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }`],
       { encoding: 'utf8', windowsHide: true },
     );
-    return r.status === 0 ? r.stdout.split(/\r?\n/).filter((l) => l.trim()) : [];
+    if (r.status !== 0) return [];
+    return r.stdout
+      .split(/\r?\n/)
+      .map((line) => /^(\d+) (.*)$/.exec(line.trim()))
+      .filter((m): m is RegExpExecArray => Boolean(m))
+      .map((m) => ({ pid: Number(m[1]), args: m[2]! }));
   }
-  const r = spawnSync('ps', ['-Ao', 'args='], { encoding: 'utf8' });
-  return r.status === 0 ? agyCommandLines(r.stdout) : [];
+  // Match on the executable (comm), not the argument text: a path with spaces still counts,
+  // and `agyp`, `onebridge` or `vim agy.ts` never do.
+  const list = spawnSync('ps', ['-Ao', 'pid=,tty=,comm='], { encoding: 'utf8' });
+  if (list.status !== 0) return [];
+  const found = agyPidsIn(list.stdout);
+  if (found.length === 0) return [];
+  const argsOf = new Map<number, string>();
+  const detail = spawnSync('ps', ['-o', 'pid=,args=', '-p', found.map((p) => p.pid).join(',')], { encoding: 'utf8' });
+  for (const line of detail.stdout?.split('\n') ?? []) {
+    const m = /^\s*(\d+)\s+(.*)$/.exec(line);
+    if (m) argsOf.set(Number(m[1]), m[2]!.trim());
+  }
+  return found.map((p) => ({ ...p, args: argsOf.get(p.pid) ?? 'agy' }));
 }
 
-/** Lines of `ps -o args` output whose executable is agy. */
-export function agyCommandLines(psOutput: string): string[] {
-  return psOutput
-    .split('\n')
-    .map((l) => l.trim())
-    .filter((l) => /^(\S*\/)?agy(\s|$)/.test(l));
+/** Pids (and terminals) of agy executables in `ps -Ao pid=,tty=,comm=` output. */
+export function agyPidsIn(psOutput: string): { pid: number; tty?: string }[] {
+  const found: { pid: number; tty?: string }[] = [];
+  for (const line of psOutput.split('\n')) {
+    const m = /^\s*(\d+)\s+(\S+)\s+(.+?)\s*$/.exec(line);
+    if (!m) continue;
+    const exe = m[3]!.split('/').pop();
+    if (exe !== 'agy') continue;
+    found.push({ pid: Number(m[1]), tty: m[2] === '??' || m[2] === '?' ? undefined : m[2] });
+  }
+  return found;
 }
 
 export function agyPath(): string | null {
