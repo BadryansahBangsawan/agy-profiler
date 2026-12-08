@@ -152,6 +152,16 @@ async function promptEmail(what: string): Promise<string> {
   }
 }
 
+/** Ask a yes/no question on the terminal; false when nobody answers yes. */
+async function confirm(question: string): Promise<boolean> {
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    return /^y(es)?$/i.test((await rl.question(`${question} [y/N] `)).trim());
+  } finally {
+    rl.close();
+  }
+}
+
 async function resolveEmail(
   supplied: string | undefined,
   print: string,
@@ -1020,7 +1030,17 @@ async function cmdStatus(json: boolean): Promise<void> {
   console.log(dim(`  ${index.profiles.length} profile(s), index at ${indexPath()}`));
 }
 
-async function cmdRemove(target: string): Promise<void> {
+async function cmdRemove(target: string, yes: boolean): Promise<void> {
+  if (!yes) {
+    const { email } = resolve(loadIndex(), target);
+    if (!process.stdin.isTTY) {
+      throw new UsageError(`remove deletes ${email} and its saved credential, and cannot be undone. Confirm: agyp remove ${target} --yes`);
+    }
+    if (!(await confirm(`Remove ${email} and its saved credential? This cannot be undone.`))) {
+      console.log(`kept ${email}`);
+      return;
+    }
+  }
   const stop = spinner(`removing profile ${target}`);
   let profileEmail = '';
   try {
@@ -1236,7 +1256,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       return readOnly(() => cmdMin(target));
     case 'remove':
       if (!target) throw new UsageError('remove: which account? Name it: agyp remove <account>  (see them: agyp list)');
-      return locked('remove', () => cmdRemove(target));
+      return locked('remove', () => cmdRemove(target, flags.has('yes')));
     case 'doctor':
       return readOnly(() => cmdDoctor(), false);
     case 'stats':
