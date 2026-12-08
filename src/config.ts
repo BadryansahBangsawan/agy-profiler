@@ -6,7 +6,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { UserError } from './args.js';
+import { UsageError } from './args.js';
 import { writePrivateFile } from './fsutil.js';
 import { vaultDir } from './vault.js';
 
@@ -41,7 +41,7 @@ export function saveConfig(config: Config): void {
 export function parseMinRemaining(raw: string): number {
   const value = Number(raw.trim().replace(/%$/, ''));
   if (!Number.isFinite(value) || value < 0 || value > 100) {
-    throw new UserError('min: expected a percentage between 0 and 100 (for example `agyp min 5`)');
+    throw new UsageError('min: expected a percentage between 0 and 100, e.g.: agyp min 5');
   }
   return Math.round(value * 10) / 10;
 }

@@ -83,7 +83,7 @@ export function parseArgs(argv: string[]): Parsed {
 
       if (VALUE_OPTIONS.has(optName)) {
         const value = optVal !== undefined ? optVal : own[++i];
-        if (!value) throw new UserError(`--${optName} needs a value`);
+        if (!value) throw new UsageError(`--${optName} needs a value, e.g.: --${optName} ${optName === 'email' ? 'you@example.com' : 'PRO-4'}`);
         options.set(optName, value);
       } else if (optName === 'browser' || optName === 'system-browser' || optName === 'no-guest') {
         flags.add('default-browser');

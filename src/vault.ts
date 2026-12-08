@@ -14,7 +14,7 @@ import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parseBlob, readLiveRaw, writeLive } from './agy.js';
-import { UserError } from './args.js';
+import { CredentialError, UsageError, UserError } from './args.js';
 import { writePrivateFile } from './fsutil.js';
 import { fetchAgyUsage, type Snapshot } from './usage.js';
 import * as keyring from './keyring.js';
@@ -78,7 +78,7 @@ export function loadIndex(): VaultIndex {
       profiles,
     };
   } catch {
-    throw new Error(`${path} is corrupt; delete it to start over (secrets live in the keyring, not this file)`);
+    throw new UserError(`${path} is corrupt. Move it away to start over (secrets live in the keyring, not this file): mv ${path} ${path}.bad`);
   }
 }
 
@@ -168,12 +168,12 @@ export function install(index: VaultIndex, profile: ProfileMeta): VaultIndex {
   requireEnabled(profile);
   const raw = getSecret(profile.email);
   if (!raw) {
-    throw new UserError(
-      `no stored credential for ${profile.email}; the keyring entry is missing. Run \`agyp login\` to re-add it.`,
+    throw new CredentialError(
+      `no saved credential for ${profile.email}; its keyring entry is missing. Sign in again: agyp login --email ${profile.email}`,
     );
   }
   writeLive(raw);
-  if (readLiveRaw() !== raw) throw new UserError('could not verify the installed credential');
+  if (readLiveRaw() !== raw) throw new CredentialError('could not verify the installed credential. Check the keyring: agyp doctor');
   const print = fingerprint(parseBlob(raw).token.refresh_token);
   return {
     ...upsert(index, { ...profile, fingerprint: print, lastUsed: new Date().toISOString() }),
@@ -182,28 +182,28 @@ export function install(index: VaultIndex, profile: ProfileMeta): VaultIndex {
 }
 
 export function requireEnabled(profile: ProfileMeta): void {
-  if (profile.disabled) throw new UserError(`${profile.email} is disabled. Run \`agyp enable ${profile.email}\` first.`);
+  if (profile.disabled) throw new UsageError(`${profile.email} is disabled. Enable it first: agyp enable ${profile.label ?? profile.email}`);
 }
 
 export function validateLabel(label: string, currentEmail?: string, index?: VaultIndex): string {
   const trimmed = label.trim();
   if (/^\d+$/.test(trimmed)) {
-    throw new UserError('labels cannot be numbers only');
+    throw new UsageError('labels cannot be numbers only (numbers pick by list position). Use a name, e.g.: PRO-4');
   }
   // Labels are typed as targets (`agyp use work`, `agyp work login`), so keep them shell- and parser-safe.
   if (!/^[a-z0-9][a-z0-9._-]{0,31}$/i.test(trimmed)) {
-    throw new UserError('labels must be 1-32 characters: letters, digits, ".", "_" or "-", starting with a letter or digit');
+    throw new UsageError('labels must be 1-32 characters: letters, digits, ".", "_" or "-", starting with a letter or digit, e.g.: PRO-4');
   }
   const lower = trimmed.toLowerCase();
   if (lower === 'auto' || lower === 'best' || ALL_COMMAND_NAMES.includes(lower) || Object.hasOwn(COMMAND_ALIASES, lower)) {
-    throw new UserError(`"${trimmed}" is a command name and cannot be used as a label`);
+    throw new UsageError(`"${trimmed}" is a command name and cannot be used as a label. Pick another, e.g.: PRO-4`);
   }
   if (index) {
     const duplicate = index.profiles.find(
       (p) => p.email !== currentEmail && p.label?.toLowerCase() === trimmed.toLowerCase(),
     );
     if (duplicate) {
-      throw new UserError(`label "${trimmed}" is already used by ${duplicate.email}`);
+      throw new UsageError(`label "${trimmed}" is already used by ${duplicate.email}. See the labels: agyp list`);
     }
   }
   return trimmed;
@@ -224,7 +224,7 @@ export function resolve(index: VaultIndex, target: string): ProfileMeta {
 
   if (/^\d+$/.test(trimmed)) {
     const at = index.profiles[Number(trimmed) - 1];
-    if (!at) throw new Error(`no profile #${trimmed} (have ${index.profiles.length})`);
+    if (!at) throw new UsageError(`no account #${trimmed} (you have ${index.profiles.length}). See them: agyp list`);
     return at;
   }
 
@@ -234,7 +234,9 @@ export function resolve(index: VaultIndex, target: string): ProfileMeta {
   );
   if (matches.length === 1) return matches[0]!;
   if (matches.length > 1) {
-    throw new Error(`"${trimmed}" matches ${matches.map((m) => m.email).join(', ')}; please be more specific`);
+    throw new UsageError(
+      `"${trimmed}" matches ${matches.map((m) => m.label ?? m.email).join(', ')}. Use a label or list number (see them: agyp list)`,
+    );
   }
   const candidates: string[] = [];
   for (const p of index.profiles) {
@@ -243,7 +245,7 @@ export function resolve(index: VaultIndex, target: string): ProfileMeta {
   }
   const bestMatch = findBestMatch(trimmed, candidates);
   const suggestion = formatSuggestion(trimmed, bestMatch);
-  throw new Error(`no profile matching "${trimmed}"${suggestion}. Run \`agyp list\` to view available profiles.`);
+  throw new UsageError(`no account matching "${trimmed}"${suggestion}. See your accounts: agyp list`);
 }
 
 export function upsert(index: VaultIndex, meta: ProfileMeta): VaultIndex {
@@ -254,6 +256,6 @@ export function upsert(index: VaultIndex, meta: ProfileMeta): VaultIndex {
 export function pickDefault(index: VaultIndex): ProfileMeta {
   const active = activeEmail(index);
   const chosen = index.profiles.find((p) => p.email === active) ?? index.profiles[0];
-  if (!chosen) throw new UserError('no profiles found. Run `agyp adopt` or `agyp login`.');
+  if (!chosen) throw new UsageError('no saved accounts yet. Save the one agy uses now: agyp adopt <label> --email <address>');
   return chosen;
 }

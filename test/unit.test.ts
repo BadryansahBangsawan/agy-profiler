@@ -154,12 +154,12 @@ describe('resolve', () => {
 
   it('matches an unambiguous prefix but refuses an ambiguous one', () => {
     expect(resolve(index, 'bob').email).toBe('bob@gmail.com');
-    expect(() => resolve(index, 'alice')).toThrow(/be more specific/);
+    expect(() => resolve(index, 'alice')).toThrow(/Use a label or list number/);
   });
 
   it('reports missing profiles and out-of-range indexes', () => {
-    expect(() => resolve(index, 'nobody')).toThrow(/no profile matching/);
-    expect(() => resolve(index, '9')).toThrow(/no profile #9/);
+    expect(() => resolve(index, 'nobody')).toThrow(/no account matching/);
+    expect(() => resolve(index, '9')).toThrow(/no account #9/);
   });
 });
 

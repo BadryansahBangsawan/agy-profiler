@@ -404,6 +404,6 @@ describe('pickDefault', () => {
 
   it('throws UserError when there are no profiles', () => {
     const index: VaultIndex = { version: 1, profiles: [] };
-    expect(() => pickDefault(index)).toThrow(/no profiles found/);
+    expect(() => pickDefault(index)).toThrow(/no saved accounts yet/);
   });
 });
