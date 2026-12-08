@@ -340,7 +340,8 @@ function cmdList(json: boolean): void {
   }
 
   if (json) {
-    console.log(JSON.stringify({ active, profiles: index.profiles }, null, 2));
+    const profiles = index.profiles.map((profile) => ({ ...profile, manual: Boolean(profile.manual) }));
+    console.log(JSON.stringify({ active, profiles }, null, 2));
     return;
   }
   if (index.profiles.length === 0) {
@@ -352,7 +353,8 @@ function cmdList(json: boolean): void {
     const label = profile.label ? cyan(` ${profile.label}`) : '';
     const used = profile.lastUsed ? dim(`  last used ${profile.lastUsed.slice(0, 10)}`) : '';
     const disabled = profile.disabled ? dim(' [disabled]') : '';
-    console.log(`${marker} ${String(i + 1).padStart(2)}. ${profile.email.padEnd(30)}${label}${disabled}${used}`);
+    const manual = profile.manual ? dim(' [manual]') : '';
+    console.log(`${marker} ${String(i + 1).padStart(2)}. ${profile.email.padEnd(30)}${label}${disabled}${manual}${used}`);
   });
   if (!active) warn('agy is not signed in as any saved account. Pick one: agyp use <account>  (or save the current one: agyp adopt <label> --email <address>)');
 }
@@ -602,16 +604,17 @@ class NoUsableProfileError extends UserError {
     readonly minRemaining: number,
     readonly snapshots: CheckedSnapshot[],
     outcome = 'staying on the current account',
+    readonly note = '',
   ) {
     super(
-      `${noUsableMessage(group, minRemaining, snapshots)}; ${outcome}.\n` +
+      `${noUsableMessage(group, minRemaining, snapshots)}; ${outcome}.${note}\n` +
         'Wait for the reset, or pick an account by hand (any group): agyp use <account>',
     );
   }
 
   /** The same refusal for `run best`, which must say that agy was not started. */
   notLaunched(): NoUsableProfileError {
-    return new NoUsableProfileError(this.group, this.minRemaining, this.snapshots, 'agy not launched');
+    return new NoUsableProfileError(this.group, this.minRemaining, this.snapshots, 'agy not launched', this.note);
   }
 }
 
@@ -642,7 +645,9 @@ async function resolveHealthiestProfile(
   const liveProfile = active ? index.profiles.find((profile) => profile.email === active) : undefined;
   const activeProfile = active ? enabled.find((profile) => profile.email === active) : undefined;
   const group = labelGroup(liveProfile?.label);
-  const pool = group ? enabled.filter((profile) => labelGroup(profile.label) === group) : enabled;
+  const grouped = group ? enabled.filter((profile) => labelGroup(profile.label) === group) : enabled;
+  // Manual-only accounts are never picked; the active one may still be kept while it has quota.
+  const pool = grouped.filter((profile) => !profile.manual || profile.email === activeProfile?.email);
   if (!pool.length) {
     throw new UsageError(`no other enabled account in group ${group}. Enable one first: agyp enable <account>`);
   }
@@ -699,8 +704,16 @@ async function resolveHealthiestProfile(
     throw new CredentialError('could not restore the previous live credential; it is kept in the `_switch` backup. Run: agyp doctor');
   }
 
-  const usable = snapshots.filter((snapshot) => (usageScore(snapshot)?.fraction ?? 0) > minFraction);
-  if (!usable.length) throw new NoUsableProfileError(group, minRemaining, snapshots);
+  const manual = new Set(index.profiles.filter((profile) => profile.manual).map((profile) => profile.email));
+  const usable = snapshots.filter(
+    (snapshot) => (usageScore(snapshot)?.fraction ?? 0) > minFraction && !manual.has(snapshot.email),
+  );
+  if (!usable.length) {
+    const note = liveProfile?.manual
+      ? `\n${liveProfile.label ?? liveProfile.email} is manual-only (agyp manual), so best never picks it.`
+      : '';
+    throw new NoUsableProfileError(group, minRemaining, snapshots, undefined, note);
+  }
   const healthiest = findHealthiestProfile(usable, active, opts.sticky);
   if (!healthiest) throw new UserError('no healthy account found. See every account: agyp');
   return { profile: savedProfile(index, healthiest.email), healthiest, cachedAgeMs: oldestCacheAge(snapshots) };
@@ -1214,6 +1227,7 @@ async function cmdRestore(file: string, replace: boolean): Promise<void> {
       fingerprint: print,
       ...(label ? { label } : {}),
       ...(!existing && saved.disabled ? { disabled: true } : {}),
+      ...(!existing && saved.manual === true ? { manual: true } : {}),
     });
     restored.push(email);
   }
@@ -1249,6 +1263,20 @@ export function cmdLabel(target: string, newLabel: string | undefined, clear: bo
   } else {
     console.log(`${bold(profile.email)} has no label`);
   }
+}
+
+/** Mark an account manual-only, or clear the mark. No credential changes. */
+function cmdManual(target: string, off: boolean): void {
+  const index = loadIndex();
+  const profile = resolve(index, target);
+  const name = profile.label ?? profile.email;
+  const { manual: _, ...rest } = profile;
+  saveIndex(upsert(index, off ? rest : { ...rest, manual: true }));
+  console.log(
+    off
+      ? `${green('auto')} ${bold(name)}: use best, run best and the launch check may pick it again`
+      : `${green('manual')} ${bold(name)}: only agyp use ${name} picks it; use best, run best and the launch check never do`,
+  );
 }
 
 /** The last 20 account switches, with labels where the account is still saved. */
@@ -1446,6 +1474,9 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       return readOnly(() => cmdMin(target));
     case 'log':
       return readOnly(() => cmdLog(json));
+    case 'manual':
+      if (!target) throw new UsageError('manual: which account? Name it: agyp manual <account> [--off]  (see them: agyp list)');
+      return locked('manual', () => cmdManual(target, flags.has('off')));
     case 'backup':
       if (!target) throw new UsageError('backup: where to? Name a new file: agyp backup <file>');
       return locked('backup', () => cmdBackup(target));

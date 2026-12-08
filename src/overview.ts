@@ -27,6 +27,11 @@ export interface NextStepInput {
    * reserve with its reset still ahead, so `use best` would refuse. group null: ungrouped.
    */
   groupOut?: { group: string | null; earliest: string; other?: string };
+  /**
+   * Set when the active account is manual-only and its group has no other enabled account that
+   * auto-switch may pick, so `use best` would refuse. `other`: an account in another group.
+   */
+  manualOnly?: { other?: string };
 }
 
 /** The single next command for the current state, as one line. */
@@ -45,6 +50,12 @@ export function nextStep(s: NextStepInput): string {
       : `check the quota of ${s.active}: agyp usage`;
   }
   if (s.activeFraction <= s.reservePercent / 100) {
+    if (s.manualOnly) {
+      const head = `${s.active} is out of quota and manual-only; auto-switch never picks a manual account.`;
+      if (!s.manualOnly.other) return `${head} Wait for its reset, then check again: agyp`;
+      const close = s.running > 0 ? `close agy (${s.running} running), then run: ` : '';
+      return `${head} Pick one by hand: ${close}agyp use ${s.manualOnly.other}`;
+    }
     const out = s.groupOut;
     if (!out) return `${s.active} is out of quota. ${closeFirst}${SWITCH}`;
     const head =
@@ -79,11 +90,24 @@ export function cmdOverview(): void {
   };
 
   const reserve = minRemaining / 100;
+  const enabled = index.profiles.filter((p) => !p.disabled);
+  const group = active ? labelGroup(active.label) : null;
+  const inGroup = group ? enabled.filter((p) => labelGroup(p.label) === group) : enabled;
+  // The accounts `use best` may move to: manual-only ones are never picked.
+  const pool = inGroup.filter((p) => !p.manual);
+  const others = enabled.filter((p) => !inGroup.includes(p));
+  const otherWithQuota = (): ProfileMeta | undefined =>
+    others
+      .map((profile) => ({ profile, fraction: known(profile.email)?.score?.fraction }))
+      .filter((entry): entry is { profile: ProfileMeta; fraction: number } => entry.fraction !== undefined && entry.fraction > reserve)
+      .sort((a, b) => b.fraction - a.fraction)[0]?.profile ?? others.find((profile) => !known(profile.email)?.score);
+  const manualOnly = (): NextStepInput['manualOnly'] => {
+    if (!active?.manual || pool.some((p) => p.email !== active.email)) return undefined;
+    const other = otherWithQuota();
+    return { other: other ? name(other) : undefined };
+  };
   const groupOut = (): NextStepInput['groupOut'] => {
     if (!active) return undefined;
-    const group = labelGroup(active.label);
-    const enabled = index.profiles.filter((p) => !p.disabled);
-    const pool = group ? enabled.filter((p) => labelGroup(p.label) === group) : enabled;
     let earliest: { profile: ProfileMeta; ms: number } | undefined;
     for (const profile of pool) {
       const score = known(profile.email)?.score;
@@ -92,12 +116,7 @@ export function cmdOverview(): void {
       if (!earliest || score.resetMs < earliest.ms) earliest = { profile, ms: score.resetMs };
     }
     if (!earliest) return undefined;
-    const others = enabled.filter((p) => !pool.includes(p));
-    const withQuota = others
-      .map((profile) => ({ profile, fraction: known(profile.email)?.score?.fraction }))
-      .filter((entry): entry is { profile: ProfileMeta; fraction: number } => entry.fraction !== undefined && entry.fraction > reserve)
-      .sort((a, b) => b.fraction - a.fraction)[0]?.profile;
-    const other = withQuota ?? others.find((profile) => !known(profile.email)?.score);
+    const other = otherWithQuota();
     return {
       group,
       earliest: `${name(earliest.profile)} ${formatReset(earliest.ms, now)}`,
@@ -128,7 +147,7 @@ export function cmdOverview(): void {
         fraction !== undefined && fraction <= minRemaining / 100 && info?.score?.resetMs !== undefined
           ? `  ${formatReset(info.score.resetMs, now)}`
           : '';
-      const off = profile.disabled ? ' [disabled]' : '';
+      const off = `${profile.disabled ? ' [disabled]' : ''}${profile.manual ? ' [manual]' : ''}`;
       console.log(
         `${marker} ${name(profile).padEnd(width)}  ${(profile.label ? profile.email : '').padEnd(emailWidth)}  ` +
           `${tint(low.padStart(6))}  ${dim(age)}${dim(reset)}${dim(off)}`,
@@ -147,6 +166,7 @@ export function cmdOverview(): void {
       reservePercent: minRemaining,
       running,
       groupOut: groupOut(),
+      manualOnly: manualOnly(),
     })}`,
   );
 }
