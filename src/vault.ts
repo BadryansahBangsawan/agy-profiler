@@ -30,6 +30,8 @@ export interface ProfileMeta {
   email: string;
   label?: string;
   disabled?: boolean;
+  /** Manual-only: `use best`, `run best`, `disable` and the launch check never pick it; `use <account>` still does. */
+  manual?: boolean;
   /** sha256(refresh_token) truncated; identity check without exposing the token. */
   fingerprint: string;
   addedAt: string;
@@ -65,13 +67,15 @@ export function loadIndex(): VaultIndex {
   try {
     const parsed = JSON.parse(readFileSync(path, 'utf8')) as VaultIndex;
     if (!Array.isArray(parsed.profiles)) throw new Error('bad shape');
-    const profiles = parsed.profiles.filter(
-      (profile): profile is ProfileMeta =>
-        Boolean(profile) &&
-        typeof profile === 'object' &&
-        typeof profile.email === 'string' &&
-        typeof profile.fingerprint === 'string',
-    );
+    const profiles = parsed.profiles
+      .filter(
+        (profile): profile is ProfileMeta =>
+          Boolean(profile) &&
+          typeof profile === 'object' &&
+          typeof profile.email === 'string' &&
+          typeof profile.fingerprint === 'string',
+      )
+      .map(({ manual, ...profile }) => (manual === true ? { ...profile, manual } : profile));
     return {
       version: 1,
       active: typeof parsed.active === 'string' ? parsed.active : undefined,
