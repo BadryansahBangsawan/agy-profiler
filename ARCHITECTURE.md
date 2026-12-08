@@ -229,6 +229,6 @@ The `macOS binaries` GitHub workflow runs the same script on `macos-15`, runs `n
 
 ## Testing Strategy
 
-The test suite (`npm test`) validates core business logic: argument parsing, target resolution, fingerprint generation, credential blob parsing, official `agy usage` JSON parsing, quota scoring/ranking, sticky selection, cache behavior, temporary switch restore, and output formatting. Keyring operations use a file fallback in tests; no Google network call is made.
+The test suite (`npm test`) validates core business logic: argument parsing, target resolution, fingerprint generation, credential blob parsing, official `agy usage` JSON parsing, quota scoring/ranking, sticky selection, cache behavior, temporary switch restore, and output formatting. Keyring operations use a file fallback in tests; no Google network call is made. `test/setup.ts` points `AGYP_HOME` and `GEMINI_CLI_DATA_DIR` at a temporary folder for every test file, so no test can write the real `~/.agy-profiler` or the live `agy` token file.
 
 `npm run test:integration` runs `test/cli.integration.test.ts` after a build. It executes the built `dist/index.js` and, on macOS, the compiled binary for the host architecture with an isolated `HOME`; each must print the package version and complete `doctor`. Linux CI runs this after `npm run build`, and the macOS release workflow runs it after `npm run build:macos`.
