@@ -179,9 +179,9 @@ describe('quota read from the cache', () => {
     vi.setSystemTime(t0 + 4 * 60_000);
     vi.spyOn(vault, 'snapshotFor').mockImplementation(async ({ email }) => quota(email, 0, at(5 * H)));
 
-    await main(['use', 'best']).catch(() => {});
+    const err = await main(['use', 'best']).catch((error: unknown) => error);
 
-    const out = printed() + warned();
+    const out = String(err);
     expect(out).toContain('2h 56m');
     expect(out).not.toContain('3h 0m');
     expect(out).toMatch(/12:00 GMT\+9/);
@@ -270,5 +270,74 @@ describe('agy process detection', () => {
       { pid: 2387, tty: 'ttys011' },
       { pid: 2772, tty: undefined },
     ]);
+  });
+});
+
+describe('refusals', () => {
+  const failure = async (argv: string[]) => {
+    const err = (await main(argv).catch((error: unknown) => error)) as (Error & { exitCode?: number }) | undefined;
+    expect(err).toBeInstanceOf(Error);
+    return err!;
+  };
+  const lastLine = (err: Error) => err.message.trim().split('\n').pop()!;
+
+  it('--force no longer switches under a running agy; the message names the processes and the retry', async () => {
+    vi.mocked(agy.agyRunning).mockReturnValue(true);
+    vi.spyOn(agy, 'runningAgy').mockReturnValue([
+      { pid: 2387, tty: 'ttys011', args: 'agy' },
+      { pid: 2772, args: 'agy -p review' },
+    ]);
+
+    const err = await failure(['use', '2', '--force']);
+
+    expect(err.exitCode).toBe(4);
+    expect(err.message).toContain('2 processes: pid 2387 on ttys011, pid 2772 in the background');
+    expect(lastLine(err)).toContain('then run: agyp use 2');
+    expect(err.message).toContain('--ignore-running-agy');
+    expect(agy.readLiveRaw()).toBe(blob(emails[0]!));
+  });
+
+  it('switches under a running agy only with the explicit --ignore-running-agy', async () => {
+    vi.mocked(agy.agyRunning).mockReturnValue(true);
+    vi.spyOn(agy, 'runningAgy').mockReturnValue([{ pid: 1, args: 'agy' }]);
+
+    await main(['use', '2', '--ignore-running-agy']);
+
+    expect(vault.activeEmail(vault.loadIndex())).toBe(emails[1]);
+  });
+
+  it.each([
+    ['unknown account', ['use', 'nobody'], 2, 'agyp list'],
+    ['ambiguous account', ['use', 'x'], 2, 'agyp list'],
+    ['missing account', ['use'], 2, 'agyp use best --refresh'],
+    ['unknown command', ['swtich', '2'], 2, 'agyp help'],
+    ['unsaved live credential', ['use', 'best'], 5, 'agyp adopt <label> --email <address>'],
+  ])('%s: exit %i, ending with the command to run next', async (_name, argv, code, next) => {
+    seed(['TRIAL-1', 'TRIAL-2', 'PRO-1']);
+    if (argv[1] === 'best') agy.writeLive(blob('unsaved@example.com'));
+    if (argv[1] === 'x') {
+      const index = vault.loadIndex();
+      vault.saveIndex({
+        ...index,
+        profiles: [...index.profiles, ...['x1@example.com', 'x2@example.com'].map((email) => ({ email, addedAt: '', fingerprint: email }))],
+      });
+    }
+
+    const err = await failure(argv as string[]);
+
+    expect(err.exitCode).toBe(code);
+    expect(lastLine(err)).toContain(next);
+  });
+
+  it('use best exits 3 when no account is above the reserve, so `agyp use best && agy` does not start agy', async () => {
+    seed(['TRIAL-1', 'TRIAL-2', 'PRO-1']);
+    vi.spyOn(vault, 'snapshotFor').mockImplementation(async ({ email }) => quota(email, 0.01));
+
+    const err = await failure(['use', 'best', '--refresh']);
+
+    expect(err.exitCode).toBe(3);
+    expect(err.message).toContain('no TRIAL account above 5% remaining');
+    expect(lastLine(err)).toContain('agyp use <account>');
+    expect(agy.readLiveRaw()).toBe(blob(emails[0]!));
   });
 });

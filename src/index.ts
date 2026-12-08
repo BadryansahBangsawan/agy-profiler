@@ -11,7 +11,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { pathToFileURL } from 'node:url';
 import * as agy from './agy.js';
-import { CredentialError, EXIT, UserError, parseArgs } from './args.js';
+import { AgyRunningError, CredentialError, EXIT, UsageError, UserError, parseArgs } from './args.js';
 import { guestBrowserEnv } from './browser.js';
 import { describeDiff, loadCatalog, parseAgyModels, removeCatalog, trackCatalog } from './catalog.js';
 import { configPath, loadConfig, parseMinRemaining, saveConfig } from './config.js';
@@ -97,11 +97,37 @@ function recoverPending(): void {
   else warn('could not restore the credential saved before an interrupted `agyp login`; backup kept');
 }
 
-function requireIdle(force: boolean): void {
-  if (force || !agy.agyRunning()) return;
-  throw new UserError(
-    'agy is running. It rewrites its credential when the token refreshes, which would clobber the profile you are switching to.\n' +
-      'Close it first, or pass --force if you are sure.',
+/** How a command treats a running agy, and what to tell the user to run after a refusal. */
+interface Guard {
+  /** `--ignore-running-agy`: the one explicit way past the running-agy check. */
+  ignoreRunning: boolean;
+  /** `--force` was given; it no longer skips the running-agy check, so the refusal says so. */
+  forceUsed: boolean;
+  /** The command line to repeat once agy is closed. */
+  retry: string;
+}
+
+function describeProcesses(procs: agy.AgyProcess[]): string {
+  if (procs.length === 0) return '';
+  const where = procs.map((p) => `pid ${p.pid} ${p.tty ? `on ${p.tty}` : 'in the background'}`).join(', ');
+  return ` (${procs.length} process${procs.length === 1 ? '' : 'es'}: ${where})`;
+}
+
+/** Refuse to touch the live credential while agy runs: it would write its own token back over ours. */
+function requireIdle(guard: Guard): void {
+  if (guard.ignoreRunning || !agy.agyRunning()) return;
+  let procs: agy.AgyProcess[] = [];
+  try {
+    procs = agy.runningAgy();
+  } catch {
+    // The list is only for the message.
+  }
+  const forceNote = guard.forceUsed
+    ? '\n--force no longer skips this check. If agy is really closed and agyp is wrong, add --ignore-running-agy.'
+    : '';
+  throw new AgyRunningError(
+    `agy is running${describeProcesses(procs)}. A running agy writes its own credential back, which would undo this.` +
+      `${forceNote}\nClose every agy window and pane (conversations are kept: agy --conversation <id>), then run: ${guard.retry}`,
   );
 }
 
@@ -109,14 +135,14 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function validEmail(value: string): string {
   const trimmed = value.trim();
-  if (!EMAIL_RE.test(trimmed)) throw new UserError(`"${trimmed}" is not a valid email address`);
+  if (!EMAIL_RE.test(trimmed)) throw new UsageError(`"${trimmed}" is not a valid email address, e.g.: --email you@example.com`);
   return trimmed;
 }
 
 /** Ask for the account identity; safe mode has no token-based way to read it. */
 async function promptEmail(what: string): Promise<string> {
   if (!process.stdin.isTTY) {
-    throw new UserError(`${what}: pass --email <address> (agy does not expose the account email)`);
+    throw new UsageError(`${what}: agy does not expose the account address. Add it to the command: --email <address>`);
   }
   const rl = createInterface({ input: process.stdin, output: process.stderr });
   try {
@@ -142,7 +168,7 @@ async function resolveEmail(
 
 async function cmdAdopt(label: string | undefined, emailArg: string | undefined): Promise<void> {
   const raw = agy.readLiveRaw();
-  if (!raw) throw new UserError('agy is not signed in to an account. Run `agyp login` instead.');
+  if (!raw) throw new CredentialError('agy is not signed in to an account. Add one instead: agyp login <label> --email <address>');
 
   const blob = agy.parseBlob(raw);
   const print = fingerprint(blob.token.refresh_token);
@@ -151,8 +177,8 @@ async function cmdAdopt(label: string | undefined, emailArg: string | undefined)
 
   const byFingerprint = index.profiles.find((profile) => profile.fingerprint === print);
   if (byFingerprint && byFingerprint.email !== email) {
-    throw new UserError(
-      `this credential is already saved as ${byFingerprint.email}; use that email or remove that profile first`,
+    throw new UsageError(
+      `this credential is already saved as ${byFingerprint.email}. Save it under that address: agyp adopt --email ${byFingerprint.email}`,
     );
   }
 
@@ -190,11 +216,11 @@ function browserEnv(useDefault: boolean): NodeJS.ProcessEnv | undefined {
 async function cmdLogin(
   label: string | undefined,
   emailArg: string | undefined,
-  force: boolean,
+  guard: Guard,
   defaultBrowser: boolean,
   agyArgs: string[],
 ): Promise<void> {
-  requireIdle(force);
+  requireIdle(guard);
   const stopSync = spinner('syncing current credential');
   let index: VaultIndex;
   try {
@@ -224,9 +250,9 @@ async function cmdLogin(
     if (previous) {
       agy.writeLive(previous);
       delSecret(PENDING_ACCOUNT);
-      throw new UserError('no new sign-in detected; your previous account is still active');
+      throw new UserError('no new sign-in detected; your previous account is still active. Try again: agyp login <label> --email <address>');
     }
-    throw new UserError('no sign-in detected');
+    throw new UserError('no sign-in detected. Try again: agyp login <label> --email <address>');
   }
 
   try {
@@ -234,8 +260,8 @@ async function cmdLogin(
     const email = await resolveEmail(emailArg, print, index, 'Email for the new account');
     const byFingerprint = index.profiles.find((p) => p.fingerprint === print);
     if (byFingerprint && byFingerprint.email !== email) {
-      throw new UserError(
-        `this credential is already saved as ${byFingerprint.email}; use that email or remove that profile first`,
+      throw new UsageError(
+        `this credential is already saved as ${byFingerprint.email}. Sign in again under that address: agyp login --email ${byFingerprint.email}`,
       );
     }
 
@@ -298,8 +324,8 @@ function cmdList(json: boolean): void {
   if (!active) warn('agy is not signed in as any saved profile. Run `agyp use <target>` or `agyp adopt`.');
 }
 
-async function cmdUse(target: string, force: boolean): Promise<void> {
-  requireIdle(force);
+async function cmdUse(target: string, guard: Guard): Promise<void> {
+  requireIdle(guard);
   const stop = spinner('syncing credential');
   let index: VaultIndex;
   try {
@@ -315,7 +341,7 @@ async function cmdUse(target: string, force: boolean): Promise<void> {
 
 async function cmdRun(
   target: string | undefined,
-  force: boolean,
+  guard: Guard,
   defaultBrowser: boolean,
   agyArgs: string[],
   retry: string,
@@ -330,7 +356,7 @@ async function cmdRun(
       stop();
     }
     if (target) {
-      requireIdle(force);
+      requireIdle(guard);
       const profile = resolve(index, target);
       requireKnownLive(index);
       index = install(index, profile);
@@ -370,7 +396,7 @@ const USAGE_TTL_MS = 5 * 60_000;
 const ACTIVE_TTL_MS = 60_000;
 
 interface CheckUsageOptions {
-  force: boolean;
+  guard: Guard;
   refresh?: boolean;
   allowCache?: boolean;
   maxAgeMs?: number;
@@ -444,7 +470,7 @@ async function checkProfileUsage(
     }
   }
 
-  requireIdle(opts.force);
+  requireIdle(opts.guard);
 
   if (isActive) {
     const snapshot = await snapshotFor(profile);
@@ -454,14 +480,14 @@ async function checkProfileUsage(
   }
 
   const raw = getSecret(profile.email);
-  if (!raw) throw new UserError(`no stored credential for ${profile.email}`);
+  if (!raw) throw new CredentialError(`no saved credential for ${profile.email}. Sign in again: agyp login --email ${profile.email}`);
 
   // A previous check may have failed to restore its original credential. Put
   // that back before we overwrite `_switch` with a new backup.
   const staleBackup = getSecret(SWITCH_BACKUP_ACCOUNT);
   if (staleBackup) {
     if (!restoreLive(staleBackup)) {
-      throw new UserError('could not restore the credential saved before a previous quota check; backup kept');
+      throw new CredentialError('could not restore the credential saved before a previous quota check; it is kept in the `_switch` backup. Run: agyp doctor');
     }
     delSecret(SWITCH_BACKUP_ACCOUNT);
   }
@@ -515,7 +541,7 @@ function onInterrupt(restore: () => boolean): () => void {
 }
 
 interface SelectionOptions {
-  force: boolean;
+  guard: Guard;
   sticky: boolean;
   refresh?: boolean;
   excludeEmail?: string;
@@ -534,15 +560,18 @@ class NoUsableProfileError extends UserError {
   constructor(
     readonly group: string | null,
     readonly minRemaining: number,
-    readonly snapshots: Snapshot[],
-    message = noUsableMessage(group, minRemaining, snapshots),
+    readonly snapshots: CheckedSnapshot[],
+    outcome = 'staying on the current account',
   ) {
-    super(message);
+    super(
+      `${noUsableMessage(group, minRemaining, snapshots)}; ${outcome}.\n` +
+        'Wait for the reset, or pick an account by hand (any group): agyp use <account>',
+    );
   }
 
   /** The same refusal for `run best`, which must say that agy was not started. */
   notLaunched(): NoUsableProfileError {
-    return new NoUsableProfileError(this.group, this.minRemaining, this.snapshots, `${this.message}; agy not launched`);
+    return new NoUsableProfileError(this.group, this.minRemaining, this.snapshots, 'agy not launched');
   }
 }
 
@@ -563,18 +592,20 @@ async function resolveHealthiestProfile(
   opts: SelectionOptions,
 ): Promise<Selection> {
   if (index.profiles.length === 0) {
-    throw new UserError('no profiles found. Run `agyp adopt` or `agyp login`.');
+    throw new UsageError('no saved accounts yet. Save the one agy uses now: agyp adopt <label> --email <address>');
   }
 
   const enabled = index.profiles.filter((profile) => !profile.disabled && profile.email !== opts.excludeEmail);
-  if (!enabled.length) throw new UserError('no enabled profiles available. Run `agyp enable <target>` first.');
+  if (!enabled.length) throw new UsageError('no enabled accounts. Enable one first: agyp enable <account>');
 
   const active = activeEmail(index);
   const liveProfile = active ? index.profiles.find((profile) => profile.email === active) : undefined;
   const activeProfile = active ? enabled.find((profile) => profile.email === active) : undefined;
   const group = labelGroup(liveProfile?.label);
   const pool = group ? enabled.filter((profile) => labelGroup(profile.label) === group) : enabled;
-  if (!pool.length) throw new UserError(`no enabled profiles in group ${group}. Run \`agyp enable <target>\` first.`);
+  if (!pool.length) {
+    throw new UsageError(`no other enabled account in group ${group}. Enable one first: agyp enable <account>`);
+  }
   const { minRemaining } = loadConfig();
   const minFraction = minRemaining / 100;
   const snapshots: CheckedSnapshot[] = [];
@@ -588,7 +619,7 @@ async function resolveHealthiestProfile(
   if (activeProfile) {
     try {
       const snapshot = await checkProfileUsage(index, activeProfile, {
-        force: opts.force,
+        guard: opts.guard,
         refresh: opts.refresh,
         allowCache: !opts.refresh,
         maxAgeMs: ACTIVE_TTL_MS,
@@ -610,7 +641,7 @@ async function resolveHealthiestProfile(
     try {
       add(
         await checkProfileUsage(index, profile, {
-          force: opts.force,
+          guard: opts.guard,
           refresh: opts.refresh,
           allowCache: !opts.refresh,
         }),
@@ -621,17 +652,17 @@ async function resolveHealthiestProfile(
   }
 
   if (snapshots.length === 0) {
-    throw new UserError('failed to fetch quota for any profile. Check that `agy usage` works and try again.');
+    throw new UserError('could not read quota for any account. Check that agy itself works: agy usage');
   }
 
   if (getSecret(SWITCH_BACKUP_ACCOUNT)) {
-    throw new UserError('could not restore the previous live credential; backup kept in `_switch`. Run `agyp doctor` or try again.');
+    throw new CredentialError('could not restore the previous live credential; it is kept in the `_switch` backup. Run: agyp doctor');
   }
 
   const usable = snapshots.filter((snapshot) => (usageScore(snapshot)?.fraction ?? 0) > minFraction);
   if (!usable.length) throw new NoUsableProfileError(group, minRemaining, snapshots);
   const healthiest = findHealthiestProfile(usable, active, opts.sticky);
-  if (!healthiest) throw new UserError('no healthy profile found');
+  if (!healthiest) throw new UserError('no healthy account found. See every account: agyp');
   return { profile: savedProfile(index, healthiest.email), healthiest, cachedAgeMs: oldestCacheAge(snapshots) };
 }
 
@@ -644,7 +675,7 @@ interface Selection {
 
 function savedProfile(index: VaultIndex, email: string): ProfileMeta {
   const profile = index.profiles.find((entry) => entry.email === email);
-  if (!profile) throw new UserError(`${email} is no longer a saved profile`);
+  if (!profile) throw new UsageError(`${email} is no longer a saved account. See them: agyp list`);
   return profile;
 }
 
@@ -658,8 +689,8 @@ function requireKnownLive(index: VaultIndex): void {
   }
 }
 
-async function cmdAutoUse(force: boolean, refresh: boolean): Promise<void> {
-  requireIdle(force);
+async function cmdAutoUse(guard: Guard, refresh: boolean): Promise<void> {
+  requireIdle(guard);
   const stopSync = spinner('syncing credential');
   let index: VaultIndex;
   try {
@@ -672,22 +703,19 @@ async function cmdAutoUse(force: boolean, refresh: boolean): Promise<void> {
 
   let selected: Selection;
   try {
-    selected = await resolveHealthiestProfile(index, { force, sticky: true, refresh });
+    selected = await resolveHealthiestProfile(index, { guard, sticky: true, refresh });
   } catch (err) {
-    if (err instanceof NoUsableProfileError) {
-      console.log(err.message);
-      return;
-    }
+    // Exit 3, so `agyp use best && agy` does not start agy on an exhausted account.
     throw err;
   }
   const { profile, healthiest, cachedAgeMs } = selected;
   const latest = loadIndex();
-  requireIdle(force);
+  requireIdle(guard);
   saveIndex(install(latest, savedProfile(latest, profile.email)));
   printActiveProfile(profile, healthiest, cachedAgeMs);
 }
 
-async function cmdAvailability(target: string, disabled: boolean, force: boolean): Promise<void> {
+async function cmdAvailability(target: string, disabled: boolean, guard: Guard): Promise<void> {
   let index = loadIndex();
   const email = resolve(index, target).email;
   if (disabled) {
@@ -698,17 +726,17 @@ async function cmdAvailability(target: string, disabled: boolean, force: boolean
   let next = upsert(index, { ...savedProfile(index, email), disabled });
   let activated: string | undefined;
   if (disabled && activeEmail(index) === email) {
-    requireIdle(force);
+    requireIdle(guard);
     if (!next.profiles.some((p) => !p.disabled)) {
-      throw new UserError('this is the last enabled account. Enable another account before disabling it.');
+      throw new UsageError('this is the last enabled account. Enable another first: agyp enable <account>');
     }
     const expected = savedProfile(index, email).fingerprint;
     const replacement = await resolveHealthiestProfile(next, {
-      force,
+      guard,
       sticky: false,
       excludeEmail: email,
     });
-    requireIdle(force);
+    requireIdle(guard);
     let livePrint: string | undefined;
     try {
       const live = agy.readLiveRaw();
@@ -716,7 +744,7 @@ async function cmdAvailability(target: string, disabled: boolean, force: boolean
     } catch {
       // Unreadable live credential counts as a change.
     }
-    if (livePrint !== expected) throw new UserError('active account changed. Run disable again.');
+    if (livePrint !== expected) throw new CredentialError(`the active account changed meanwhile. Run again: agyp disable ${email}`);
     index = loadIndex();
     next = upsert(index, { ...savedProfile(index, email), disabled });
     next = install(next, savedProfile(next, replacement.profile.email));
@@ -727,19 +755,19 @@ async function cmdAvailability(target: string, disabled: boolean, force: boolean
   if (activated) console.log(`active ${activated}`);
 }
 
-async function cmdRefresh(target: string | undefined, force: boolean): Promise<void> {
+async function cmdRefresh(target: string | undefined, guard: Guard): Promise<void> {
   const before = loadIndex();
   const index = await syncBack(before);
   if (index !== before) saveIndex(index);
   const active = activeEmail(index);
   const selected = target ?? active;
-  if (!selected) throw new UserError('no active saved account. Run `agyp refresh <target>`.');
+  if (!selected) throw new UsageError('no active saved account. Name one: agyp refresh <account>');
   const profile = resolve(index, selected);
 
   const stop = spinner(`refreshing ${profile.email}`);
   try {
     // `agy usage` uses the live credential, which makes agy refresh it if needed.
-    await checkProfileUsage(index, profile, { force, refresh: true, allowCache: false });
+    await checkProfileUsage(index, profile, { guard, refresh: true, allowCache: false });
   } finally {
     stop();
   }
@@ -747,7 +775,7 @@ async function cmdRefresh(target: string | undefined, force: boolean): Promise<v
 }
 
 async function cmdAutoRun(
-  force: boolean,
+  guard: Guard,
   refresh: boolean,
   defaultBrowser: boolean,
   agyArgs: string[],
@@ -765,17 +793,17 @@ async function cmdAutoRun(
     }
 
     requireKnownLive(index);
-    requireIdle(force);
+    requireIdle(guard);
     let selected: Selection;
     try {
-      selected = await resolveHealthiestProfile(index, { force, sticky: true, refresh });
+      selected = await resolveHealthiestProfile(index, { guard, sticky: true, refresh });
     } catch (err) {
       if (err instanceof NoUsableProfileError) throw err.notLaunched();
       throw err;
     }
     const { profile, healthiest, cachedAgeMs } = selected;
     const latest = loadIndex();
-    requireIdle(force);
+    requireIdle(guard);
     saveIndex(install(latest, savedProfile(latest, profile.email)));
     printActiveProfile(profile, healthiest, cachedAgeMs);
   });
@@ -786,12 +814,14 @@ async function cmdUsage(
   target: string | undefined,
   json: boolean,
   showModels: boolean,
-  force: boolean,
+  guard: Guard,
   refresh: boolean,
   allFlag: boolean,
 ): Promise<void> {
   const index = loadIndex();
-  if (index.profiles.length === 0) throw new UserError('no profiles found. Run `agyp adopt` or `agyp login`.');
+  if (index.profiles.length === 0) {
+    throw new UsageError('no saved accounts yet. Save the one agy uses now: agyp adopt <label> --email <address>');
+  }
 
   const active = activeEmail(index);
   const targetProfile = target ? resolve(index, target) : undefined;
@@ -812,12 +842,12 @@ async function cmdUsage(
         let snapshot: CheckedSnapshot;
         let cached = false;
         const live = liveFor(profile);
-        const cacheOnly = live && running && !force && !refresh;
+        const cacheOnly = live && running && !guard.ignoreRunning && !refresh;
 
         if (cacheOnly) {
           const hit = cachedSnapshot(profile.email, USAGE_TTL_MS);
           if (!hit) {
-            const reason = 'agy is running and there is no recent cached usage; close it or pass --force';
+            const reason = 'agy is running and there is no recent cached quota. Close agy, then run: agyp usage';
             snapshots.push({ email: profile.email, models: [], disabled, error: reason });
             if (!json) console.log(`${bold(profile.email)}${disabled ? dim(' [disabled]') : ''}\n  ${red(reason)}`);
             continue;
@@ -826,7 +856,7 @@ async function cmdUsage(
           cached = true;
         } else if (live) {
           snapshot = await checkProfileUsage(index, profile, {
-            force,
+            guard,
             refresh: forceLive,
             allowCache: !forceLive,
             maxAgeMs: ACTIVE_TTL_MS,
@@ -877,14 +907,12 @@ async function cmdUsage(
  * Update agy, then say what moved. The quota view adapts to renames and removals
  * on its own; this command ensures model modifications are visible rather than silent.
  */
-async function cmdUpdate(checkOnly: boolean, force: boolean): Promise<void> {
+async function cmdUpdate(checkOnly: boolean, guard: Guard): Promise<void> {
   const index = loadIndex();
   const profile = pickDefault(index);
 
   if (!checkOnly) {
-    if (agy.agyRunning() && !force) {
-      throw new UserError('agy is running. Close it before updating, or pass --force.');
-    }
+    requireIdle(guard);
     const before = agy.agyVersion();
     if (agy.agyUpdating()) {
       // fixed 1s poll with a 5-minute ceiling; agy exposes no progress hook.
@@ -892,7 +920,7 @@ async function cmdUpdate(checkOnly: boolean, force: boolean): Promise<void> {
       const deadline = Date.now() + 5 * 60_000;
       try {
         while (agy.agyUpdating()) {
-          if (Date.now() > deadline) throw new UserError('agy background update is still running after 5 minutes. Please try again later.');
+          if (Date.now() > deadline) throw new UserError('agy background update is still running after 5 minutes. Try again later: agyp update');
           await new Promise((r) => setTimeout(r, 1000));
         }
       } finally {
@@ -1128,14 +1156,14 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   }
 
   const defaultBrowser = flags.has('default-browser');
-  const force = flags.has('force');
+  const retry = retryCommand(argv);
+  const guard: Guard = { ignoreRunning: flags.has('ignore-running-agy'), forceUsed: flags.has('force'), retry };
   const json = flags.has('json');
   const refresh = flags.has('refresh');
   const label = options.get('label');
   const email = options.get('email');
   const target = positional[0];
 
-  const retry = retryCommand(argv);
   const locked = <T>(name: string, fn: () => Promise<T> | T) =>
     withLock(name, retry, () => {
       recoverPending();
@@ -1151,46 +1179,48 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     case 'adopt':
       return locked('adopt', () => cmdAdopt(label, email));
     case 'login':
-      return locked('login', () => cmdLogin(label, email, force, defaultBrowser, passthrough));
+      return locked('login', () => cmdLogin(label, email, guard, defaultBrowser, passthrough));
     case 'list':
       return readOnly(() => cmdList(json));
     case 'enable':
     case 'disable':
-      if (!target) throw new UserError(`${primaryCommand}: which profile? \`agyp list\` to see them`);
-      return locked(primaryCommand, () => cmdAvailability(target, primaryCommand === 'disable', force));
+      if (!target) throw new UsageError(`${primaryCommand}: which account? Name it: agyp ${primaryCommand} <account>  (see them: agyp list)`);
+      return locked(primaryCommand, () => cmdAvailability(target, primaryCommand === 'disable', guard));
     case 'refresh':
-      return locked('refresh', () => cmdRefresh(target, force));
+      return locked('refresh', () => cmdRefresh(target, guard));
     case 'use':
       if (flags.has('auto') || flags.has('best') || target === 'auto' || target === 'best') {
-        return locked('use best', () => cmdAutoUse(force, refresh));
+        return locked('use best', () => cmdAutoUse(guard, refresh));
       }
-      if (!target) throw new UserError('use: which profile? `agyp list` to see them');
-      return locked('use', () => cmdUse(target, force));
+      if (!target) {
+        throw new UsageError('use: which account? Name it (agyp use <label>, see agyp list) or let agyp choose: agyp use best --refresh');
+      }
+      return locked('use', () => cmdUse(target, guard));
     case 'run':
       if (flags.has('auto') || flags.has('best') || target === 'auto' || target === 'best') {
-        return cmdAutoRun(force, refresh, defaultBrowser, passthrough, retry);
+        return cmdAutoRun(guard, refresh, defaultBrowser, passthrough, retry);
       }
-      return cmdRun(target, force, defaultBrowser, passthrough, retry);
+      return cmdRun(target, guard, defaultBrowser, passthrough, retry);
     case 'auto':
-      if (target === 'run') return cmdAutoRun(force, refresh, defaultBrowser, passthrough, retry);
-      return locked('use best', () => cmdAutoUse(force, refresh));
+      if (target === 'run') return cmdAutoRun(guard, refresh, defaultBrowser, passthrough, retry);
+      return locked('use best', () => cmdAutoUse(guard, refresh));
     case 'autorun':
-      return cmdAutoRun(force, refresh, defaultBrowser, passthrough, retry);
+      return cmdAutoRun(guard, refresh, defaultBrowser, passthrough, retry);
     case 'usage':
       return locked('usage', () =>
-        cmdUsage(flags.has('all') ? undefined : target, json, flags.has('models'), force, refresh, flags.has('all')),
+        cmdUsage(flags.has('all') ? undefined : target, json, flags.has('models'), guard, refresh, flags.has('all')),
       );
     case 'update':
-      return readOnly(() => cmdUpdate(flags.has('check'), force));
+      return readOnly(() => cmdUpdate(flags.has('check'), guard));
     case 'status':
       return readOnly(() => cmdStatus(json));
     case 'label':
-      if (!target) throw new UserError('label: which profile? `agyp list` to see them');
+      if (!target) throw new UsageError('label: which account? Name it: agyp label <account> <new-label>  (see them: agyp list)');
       return locked('label', () => cmdLabel(target, positional[1], flags.has('clear')));
     case 'min':
       return readOnly(() => cmdMin(target));
     case 'remove':
-      if (!target) throw new UserError('remove: which profile?');
+      if (!target) throw new UsageError('remove: which account? Name it: agyp remove <account>  (see them: agyp list)');
       return locked('remove', () => cmdRemove(target));
     case 'doctor':
       return readOnly(() => cmdDoctor(), false);
@@ -1201,7 +1231,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     default: {
       const bestMatch = findBestMatch(command, ALL_COMMAND_NAMES);
       const suggestion = formatSuggestion(command, bestMatch);
-      throw new UserError(`unknown command "${command}"${suggestion}. Run \`agyp help\` to view commands.`);
+      throw new UsageError(`unknown command "${command}"${suggestion}. See the commands: agyp help`);
     }
   }
 }
@@ -1232,5 +1262,5 @@ if (
   if (process.env.DEBUG && err instanceof Error && err.stack) {
     console.error(dim(err.stack));
   }
-  process.exit(1);
+  process.exit(err instanceof UserError ? err.exitCode : EXIT.error);
 });

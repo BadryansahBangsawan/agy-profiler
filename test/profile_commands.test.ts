@@ -147,7 +147,7 @@ describe('saved account commands', () => {
       quota(email, email === emails[0] ? 0 : 1),
     );
 
-    await main(['use', 'best', '--refresh']);
+    await expect(main(['use', 'best', '--refresh'])).rejects.toMatchObject({ exitCode: 3 });
 
     expect(vault.activeEmail(vault.loadIndex())).toBe(emails[0]);
     expect(usage.mock.calls.map(([profile]) => profile.email)).not.toContain(emails[1]);
@@ -200,12 +200,11 @@ describe('saved account commands', () => {
       quota(email, email === emails[0] ? 0.02 : email === emails[1] ? 0.05 : 1),
     );
 
-    await main(['use', 'best', '--refresh']);
+    await expect(main(['use', 'best', '--refresh'])).rejects.toThrow('no TRIAL account above 5% remaining');
 
     expect(vault.activeEmail(vault.loadIndex())).toBe(emails[0]);
     expect(agy.readLiveRaw()).toBe(blob(emails[0]!));
     expect(usage.mock.calls.map(([profile]) => profile.email)).not.toContain(emails[2]);
-    expect(vi.mocked(console.log).mock.lastCall![0]).toContain('no TRIAL account above 5% remaining');
   });
 
   it('respects a configured higher reserve', async () => {
