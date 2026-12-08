@@ -202,6 +202,7 @@ async function cmdLogin(
   } finally {
     stopSync();
   }
+  requireKnownLive(index);
 
   const previous = agy.readLiveRaw();
   if (previous) {
@@ -307,6 +308,7 @@ async function cmdUse(target: string, force: boolean): Promise<void> {
     stop();
   }
   const profile = resolve(index, target);
+  requireKnownLive(index);
   saveIndex(install(index, profile));
   console.log(`${green('active')} ${bold(profile.email)}`);
 }
@@ -330,6 +332,7 @@ async function cmdRun(
     if (target) {
       requireIdle(force);
       const profile = resolve(index, target);
+      requireKnownLive(index);
       index = install(index, profile);
       saveIndex(index);
       info(`running as ${profile.email}`);
@@ -625,10 +628,12 @@ function savedProfile(index: VaultIndex, email: string): ProfileMeta {
   return profile;
 }
 
+/** Refuse to replace a live credential agyp has not saved: switching away would lose it for good. */
 function requireKnownLive(index: VaultIndex): void {
   if (agy.readLiveRaw() && !activeEmail(index)) {
-    throw new UserError(
-      'agy is signed in with a credential that is not a saved profile. Run `agyp adopt --email <address>` first.',
+    throw new CredentialError(
+      'agy is signed in with a credential that is not a saved profile; switching now would lose it.\n' +
+        'Save it first, then switch: agyp adopt <label> --email <address>',
     );
   }
 }
