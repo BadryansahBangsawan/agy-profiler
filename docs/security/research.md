@@ -105,6 +105,27 @@ prints a stack trace without variable values.
   when the keyring write succeeds; if agy recreates it, that copy is agy's, and `agyp doctor`
   reports it.
 
+### The unified sign-in slot (agy 1.5.30+, added for 0.8.1)
+
+Google's changelog and docs do not describe this storage; it is observed behaviour, and the
+sources are other open-source tools that tested the released agy:
+
+- [aisw PR 317](https://github.com/burakdede/aisw/pull/317): slot selection by marker,
+  version and `AGY_UNIFIED_LOGIN`, reproduced with agy 1.5.29 and 1.5.30 on macOS and Linux.
+- [orca PR 67122](https://github.com/stablyai/orca/pull/67122): disassembly and live checks of
+  1.5.30; the marker alone decides, even when the other slot holds a credential; the keyring
+  marker is in `~/.gemini`, the file-storage marker is next to the token files.
+- [caam PR 2](https://github.com/khdegraaf/coding_agent_account_manager/pull/2): the same slot
+  choice from the blob's `unified` field, checked live with 1.5.31 on macOS.
+- [magpie issue 10326](https://github.com/yetone/magpie/issues/10326): blob shape, and a refresh
+  with the older OAuth client failing with `unauthorized_client`.
+
+Local observation (macOS, agy 1.5.31, 2026-12-16): without the marker agy signed in from
+`antigravity`; after a new Google sign-in the keychain held `antigravity-unified` and the
+marker existed. agyp 0.8.0 read only `antigravity`, so `agyp login` reported "no new sign-in
+detected" and put the previous account back. When agy changes its storage again, compare the
+keychain entry names (never their values) before and after a sign-in.
+
 ## 3. Supply chain for an unsigned macOS binary
 
 - Pin actions to a full-length commit SHA; tags can be moved. Give `GITHUB_TOKEN` the least

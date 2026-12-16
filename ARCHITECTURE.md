@@ -6,7 +6,7 @@ Architectural reference and technical specifications for the agyp CLI.
 
 This is the finding the whole tool rests on, so it is worth stating precisely.
 
-`agy` is a Go binary that keeps **exactly one** credential, in the OS keyring:
+`agy` is a Go binary that uses **exactly one** credential at a time, from the OS keyring:
 
 | Platform | Location |
 | --- | --- |
@@ -28,14 +28,23 @@ The value is UTF-8 JSON:
 }
 ```
 
+Since 1.5.30 a Google sign-in is a *unified* session by default: the blob also carries `"unified": true`, and agy keeps it in a second slot. An empty marker file selects the slot, and agy ignores a credential in the other one:
+
+| Slot | Keyring account | Token file in `~/.gemini/antigravity-cli/` | Selected when |
+| --- | --- | --- | --- |
+| Older | `antigravity` | `antigravity-oauth-token` | the marker is absent, or `AGY_UNIFIED_LOGIN` is off |
+| Unified | `antigravity-unified` | `antigravity-oauth-token-unified` | the marker is present |
+
+The marker is `~/.gemini/antigravity-unified-session` for the keyring and `~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session` when agy bypasses the keyring. The two kinds of token belong to different OAuth clients, so `agy.ts` never moves a token to the other slot: `writeLive` picks the slot from the blob's own `unified` field, writes it, then sets or removes the marker. Saved accounts of both kinds therefore coexist without a migration. `readLiveRaw` reads only the selected slot; a credential left in the other one is not signed in, is never saved, and may be overwritten by a switch or removed by `agyp login`, which empties both slots so agy asks for a sign-in. agy 1.5.27 to 1.5.29 used the unified slot only with `AGY_UNIFIED_LOGIN=1`; agyp does not check the version, so use a current agy.
+
 That is the complete account identity. Everything else under `~/.gemini/` (including `antigravity-cli/settings.json`, conversation history, skills, plugins, MCP config, and trusted workspaces) is account-independent and shared.
 
-When the OS keyring daemon is unavailable (such as headless Linux, SSH, or WSL environments without D-Bus Secret Service), `agy` falls back to storing the token in `~/.gemini/antigravity-cli/antigravity-oauth-token`. `agyp` reads the OS keyring first and falls back to this file. A switch writes the keyring entry and removes the file when the keyring accepted the write; it writes the file only when the keyring refuses or `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` is set. agy itself reads the keyring first, so a stale file copy would be a plaintext token with no purpose. `agyp doctor` reports a file that is still there.
+When the OS keyring daemon is unavailable (such as headless Linux, SSH, or WSL environments without D-Bus Secret Service), `agy` falls back to storing the token in the slot's token file. `agyp` reads the OS keyring first and falls back to this file. A switch writes the keyring entry and removes the file when the keyring accepted the write; it writes the file only when the keyring refuses or `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` is set. agy itself reads the keyring first, so a stale file copy would be a plaintext token with no purpose. `agyp doctor` reports a file that is still there.
 
 Two architectural principles follow:
 
 1. **A profile switch updates the live keyring entry** (or the token file when there is no working keyring). No file shuffling, no `%APPDATA%` redirection, and no per-profile home directories are required.
-2. **There is exactly one active slot.** Two accounts cannot be active simultaneously under one operating system user account. Parallel sessions require separate OS user accounts.
+2. **Exactly one credential is active.** Two accounts cannot be active simultaneously under one operating system user account. Parallel sessions require separate OS user accounts.
 
 `%APPDATA%/antigravity-usage/` is unrelated; it belongs to the third-party `antigravity-usage` package and is neither read nor modified by `agyp`.
 

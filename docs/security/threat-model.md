@@ -1,6 +1,6 @@
 # agyp threat model
 
-Written for 0.7.0 (2026-12-08); the ToS table is updated for 0.8.0 (2026-12-08). Sources for every external fact are in
+Written for 0.7.0 (2026-12-08); the ToS table is updated for 0.8.0 (2026-12-08) and the live credential's location for 0.8.1 (2026-12-16). Sources for every external fact are in
 [research.md](research.md). The audit behind it was a source-only security review
 (quick profile: one hunter wave, one coverage critic, one verifier per candidate) of
 commit c7269da; it is a partial pass, not complete coverage.
@@ -10,7 +10,7 @@ commit c7269da; it is a partial pass, not complete coverage.
 | Asset | Where it lives | Why it matters |
 | --- | --- | --- |
 | Refresh token of every saved account | OS keyring, service `agy-profiler`, account = email; fallback `~/.agy-profiler/secrets/<hex(email)>` (0600) only when the keyring refuses | Long-lived; whoever holds it uses that account's Antigravity entitlement until the owner revokes it |
-| The live agy slot | OS keyring `gemini` / `antigravity`; `~/.gemini/antigravity-cli/antigravity-oauth-token` only as agy's own fallback | The account agy runs as |
+| The live agy credential | OS keyring `gemini` / `antigravity` or `antigravity-unified` (agy 1.5.30+); `~/.gemini/antigravity-cli/antigravity-oauth-token[-unified]` only as agy's own fallback | The account agy runs as |
 | Swap backups | Keyring accounts `agy-profiler:_switch` (during a quota check) and `_pending` (during a login) | A copy of the previous live credential |
 | Vault index | `~/.agy-profiler/profiles.json` (0600): emails, labels, 16-hex fingerprints | Personal data, not a credential |
 | Encrypted backups | Any file the owner names with `agyp backup` (0600) | Every refresh token, encrypted with the owner's passphrase |
