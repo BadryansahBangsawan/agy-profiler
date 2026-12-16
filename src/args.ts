@@ -112,6 +112,12 @@ export function parseArgs(argv: string[]): Parsed {
     }
   }
 
+  // `agyp login PRO-4 you@example.com`: a label never contains "@", so this is the address.
+  if (isLabelCommand(command) && !options.has('email')) {
+    const at = remainingPositional.findIndex((arg) => arg.includes('@'));
+    if (at !== -1) options.set('email', remainingPositional.splice(at, 1)[0]!);
+  }
+
   // If the invocation is `login <label>` (e.g. `agyp login pa` or `agyp adopt work`),
   // extract the positional label if --label was not explicitly given.
   if (isLabelCommand(command) && !options.has('label') && remainingPositional.length > 0) {
