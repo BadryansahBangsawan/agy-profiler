@@ -71,11 +71,11 @@ sudo apt install libsecret-tools
 sudo dnf install libsecret
 ```
 
-On headless Linux environments, containers, or SSH sessions without D-Bus Secret Service, `agyp` falls back to secure file-based storage with `0600` permissions in `~/.agy-profiler/secrets/` and `~/.gemini/antigravity-cli/antigravity-oauth-token`. Run `agyp doctor` to check the active storage backend.
+On headless Linux environments, containers, or SSH sessions without D-Bus Secret Service, `agyp` falls back to secure file-based storage with `0600` permissions in `~/.agy-profiler/secrets/` and agy's own token file in `~/.gemini/antigravity-cli/`. Run `agyp doctor` to check the active storage backend.
 
 ### macOS Keychain
 
-macOS uses the built-in Keychain through the `security` command; no extra package is needed. `agyp` reads and writes the same generic-password entry as `agy` (`-s gemini -a antigravity`) and stores saved profiles under service `agy-profiler`. Chrome guest mode resolves `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome` and shims `open`; if Chrome is missing, sign-in falls back to the default browser.
+macOS uses the built-in Keychain through the `security` command; no extra package is needed. `agyp` reads and writes the same generic-password entries as `agy` (`-s gemini`, `-a antigravity` or `-a antigravity-unified`) and stores saved profiles under service `agy-profiler`. Chrome guest mode resolves `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome` and shims `open`; if Chrome is missing, sign-in falls back to the default browser.
 
 ### macOS standalone binaries
 
@@ -297,10 +297,12 @@ Model availability and names evolve over time. `agyp` hardcodes no model identif
 | Model catalog cache | `~/.agy-profiler/models.json` (0600) |
 | Vault lock | `~/.agy-profiler/.lock` (0600; pid of the running switching command) |
 | Temporary switch backup | OS keyring account `agy-profiler:_switch`, only while a quota check has another profile installed; `_pending` during a login |
-| Live `agy` credential | OS keyring (`gemini:antigravity`). `~/.gemini/antigravity-cli/antigravity-oauth-token` only when the keyring refuses it or `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` is set; a switch removes a stale copy |
+| Live `agy` credential | OS keyring: `gemini:antigravity-unified` for a Google sign-in made with agy 1.5.30 or later (the empty file `~/.gemini/antigravity-unified-session` selects it), `gemini:antigravity` for an older one. `~/.gemini/antigravity-cli/antigravity-oauth-token[-unified]` only when the keyring refuses it or `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` is set; a switch removes a stale copy |
 | Backups | The file you name with `agyp backup` (0600, passphrase-encrypted) |
 
 The file fallback for profile tokens is used only when the OS keyring refuses a write; `agyp` warns when that happens and `agyp doctor` counts the plaintext files, which move into the keyring the next time that account is saved. Every file `agyp` writes is written atomically (a temporary file renamed into place) with mode 0600, and `~/.agy-profiler` is kept at 0700. Files older versions left behind are harmless: 0.3.0's `safety_state.json` and `client_secrets.json` are not read by this version.
+
+Accounts saved before agy 1.5.30 keep working next to newer ones: a switch puts each credential where agy looks for that kind, so no account has to sign in again. If you set `AGY_UNIFIED_LOGIN=0`, set it for `agy` and `agyp` alike; `agyp` then refuses to switch to a newer sign-in, because agy would ignore it.
 
 Set the `AGYP_HOME` environment variable to override the default profile directory (`~/.agy-profiler`).
 
