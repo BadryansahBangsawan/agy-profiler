@@ -104,9 +104,13 @@ async function syncBack(index: VaultIndex): Promise<VaultIndex> {
   return index;
 }
 
-/** Write a credential back and confirm the live entry really contains it. */
+/** Write a credential back and confirm agy would load it. */
 function restoreLive(raw: string): boolean {
-  agy.writeLive(raw);
+  try {
+    agy.writeLive(raw);
+  } catch {
+    return false; // the caller keeps its backup and says so
+  }
   return agy.readLiveRaw() === raw;
 }
 
@@ -260,28 +264,33 @@ async function cmdLogin(
 
   const previous = agy.readLiveRaw();
   const previousEmail = activeEmail(index);
-  if (previous) {
-    setSecret(PENDING_ACCOUNT, previous); // crash-safe: recoverPending() puts it back
+  if (previous) setSecret(PENDING_ACCOUNT, previous); // crash-safe: recoverPending() puts it back
+  // Also with no previous account: a leftover in the slot agy is not using must not sign it in.
+  agy.clearLive();
+  // Clearing first drops a sign-in that could not be saved, whichever slot agy put it in.
+  const putBack = () => {
     agy.clearLive();
-  }
+    if (previous && !restoreLive(previous)) {
+      throw new CredentialError('could not restore the previous account; it is kept in the `_pending` backup and the next agyp command restores it. Check: agyp doctor');
+    }
+    delSecret(PENDING_ACCOUNT);
+  };
 
   info('Starting agy with no credential. Sign in, then exit agy to finish adding the profile.');
   try {
     agy.launchAgy(agyArgs, browserEnv(defaultBrowser));
   } catch (err) {
-    if (previous) agy.writeLive(previous);
-    delSecret(PENDING_ACCOUNT);
+    putBack();
     throw err;
   }
 
   const fresh = agy.readLiveRaw();
   if (!fresh || fresh === previous) {
-    if (previous) {
-      agy.writeLive(previous);
-      delSecret(PENDING_ACCOUNT);
-      throw new UserError('no new sign-in detected; your previous account is still active. Try again: agyp login <label> --email <address>');
-    }
-    throw new UserError('no sign-in detected. Try again: agyp login <label> --email <address>');
+    putBack();
+    throw new UserError(
+      `no new sign-in detected${previous ? '; your previous account is still active' : ''}. Try again: agyp login <label> --email <address>\n` +
+        'If you did sign in, this agy version may store sign-ins in a new place; look for an agyp update.',
+    );
   }
 
   try {
@@ -306,10 +315,7 @@ async function cmdLogin(
       addedAt: existing?.addedAt ?? now(),
       lastUsed: now(),
     });
-    if (existing?.disabled) {
-      if (previous) agy.writeLive(previous);
-      else agy.clearLive();
-    }
+    if (existing?.disabled) putBack();
     saveIndex({ ...index, active: existing?.disabled ? activeEmail(index) ?? undefined : email });
     delSecret(PENDING_ACCOUNT);
     if (!existing?.disabled) logSwitch(previousEmail, email, 'login');
@@ -318,9 +324,7 @@ async function cmdLogin(
     // The sign-in worked but saving did not (bad label, collision, I/O).
     // Put the previous credential back instead of leaving agy on a token we
     // could not store.
-    if (previous) agy.writeLive(previous);
-    else agy.clearLive();
-    delSecret(PENDING_ACCOUNT);
+    putBack();
     throw err;
   }
 }
@@ -1596,8 +1600,8 @@ function cmdDoctor(): void {
   if (backend.ok && plaintext > 0) {
     line(false, `${plaintext} saved credential(s) stored as plaintext files in ${secretsDir()} although the keyring works; they move into the keyring the next time agyp saves them`);
   }
-  const liveFile = agy.liveTokenFilePath();
-  if (backend.ok && !agy.forceFileStorage() && existsSync(liveFile)) {
+  for (const liveFile of [agy.liveTokenFilePath(), agy.liveTokenFilePath(true)]) {
+    if (!backend.ok || agy.forceFileStorage() || !existsSync(liveFile)) continue;
     line(false, `agy's credential also sits in a plaintext file: ${liveFile}. The next agyp switch removes it; agy itself reads the keyring`);
   }
 

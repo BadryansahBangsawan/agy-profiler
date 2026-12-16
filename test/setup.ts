@@ -11,6 +11,10 @@ import { afterAll } from 'vitest';
 const root = mkdtempSync(join(tmpdir(), 'agyp-test-home-'));
 process.env.AGYP_HOME = join(root, 'vault');
 process.env.GEMINI_CLI_DATA_DIR = join(root, 'agy');
+// agy's marker for its unified sign-in sits in the home folder (~/.gemini), whatever the data dir is.
+process.env.HOME = root;
+process.env.USERPROFILE = root;
+delete process.env.AGY_UNIFIED_LOGIN;
 
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 

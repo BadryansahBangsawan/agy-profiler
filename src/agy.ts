@@ -2,29 +2,69 @@
  * Everything that touches the live `agy` CLI: its single credential entry,
  * whether it is currently running, and launching it.
  *
- * `agy` stores exactly one auth blob, under keyring service `gemini`, account
- * `antigravity`. Nothing else about it is per-account: settings, history,
- * skills, MCP config, and trusted workspaces are all shared. Swapping that one
- * entry is therefore the whole of "switching profiles".
+ * `agy` uses one auth blob at a time, under keyring service `gemini`. Nothing
+ * else about it is per-account: settings, history, skills, MCP config, and
+ * trusted workspaces are all shared. Swapping that blob is therefore the whole
+ * of "switching profiles".
+ *
+ * The blob sits in one of two slots. agy 1.5.30+ signs in with a "unified" Google
+ * session (`"unified": true` in the blob) and keeps it apart from older sign-ins.
+ * An empty marker file tells agy which slot to load; it never looks in the other one:
+ *
+ *   marker absent   account `antigravity`,          file `antigravity-oauth-token`
+ *   marker present  account `antigravity-unified`,  file `antigravity-oauth-token-unified`
+ *
+ * The two kinds of token belong to different OAuth clients, so each blob always goes
+ * back to the slot it came from, and the marker follows it. Google does not document
+ * this; sources and the checks to repeat are in docs/security/research.md.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { constants as osConstants, homedir } from 'node:os';
 import { join } from 'node:path';
+import { CredentialError } from './args.js';
 import { writeFileAtomic } from './fsutil.js';
 import * as keyring from './keyring.js';
 import { findOnPath, powershellPath, psPath, tasklistPath } from './syspath.js';
 
 export const AGY_SERVICE = 'gemini';
 export const AGY_ACCOUNT = 'antigravity';
+/** Keyring account of a unified Google sign-in (the default since agy 1.5.30). */
+export const AGY_UNIFIED_ACCOUNT = 'antigravity-unified';
 
 /** agy's data directory: `GEMINI_CLI_DATA_DIR`, else `~/.gemini/antigravity-cli`. */
 export function agyDataDir(): string {
   return process.env.GEMINI_CLI_DATA_DIR || join(homedir(), '.gemini', 'antigravity-cli');
 }
 
-export function liveTokenFilePath(): string {
-  return join(agyDataDir(), 'antigravity-oauth-token');
+/** agy's fallback token file, for the older or the unified sign-in. */
+export function liveTokenFilePath(unified = false): string {
+  return join(agyDataDir(), unified ? 'antigravity-oauth-token-unified' : 'antigravity-oauth-token');
+}
+
+/** Marker agy reads before the keyring; always in the home folder, whatever the data directory is. */
+function keyringMarkerPath(): string {
+  return join(homedir(), '.gemini', 'antigravity-unified-session');
+}
+
+/** Marker agy reads before the token files when it bypasses the keyring. */
+function fileMarkerPath(): string {
+  return join(agyDataDir(), 'antigravity-oauth-token-unified-session');
+}
+
+/** `AGY_UNIFIED_LOGIN`: unified sign-in is on unless set to something other than true, 1 or on. */
+function unifiedLoginOn(): boolean {
+  return ['', 'true', '1', 'on'].includes((process.env.AGY_UNIFIED_LOGIN ?? '').trim().toLowerCase());
+}
+
+/** Create or remove a marker. A failure is not reported here: callers read the live credential back. */
+function setMarker(path: string, present: boolean): void {
+  try {
+    if (present) writeFileAtomic(path, '');
+    else rmSync(path, { force: true });
+  } catch {
+    // See above.
+  }
 }
 
 /** True when agy's own settings turn on AI credits overages (`"useG1Credits": true` at the top level). */
@@ -61,6 +101,8 @@ export interface AgyBlob {
     expiry: string;
   };
   auth_method: string;
+  /** Set by agy on a unified Google sign-in; decides the slot the blob belongs to. */
+  unified?: boolean;
 }
 
 export function parseBlob(raw: string): AgyBlob {
@@ -96,16 +138,20 @@ export function forceFileStorage(): boolean {
   return Boolean(v) && v !== '0' && v !== 'false';
 }
 
+/** The credential agy would load now. A credential in the other slot is ignored, as agy does. */
 export function readLiveRaw(): string | null {
-  if (!forceFileStorage()) {
+  const forced = forceFileStorage();
+  const keyringUnified = unifiedLoginOn() && existsSync(keyringMarkerPath());
+  if (!forced) {
     try {
-      const raw = keyring.get(AGY_SERVICE, AGY_ACCOUNT);
+      const raw = keyring.get(AGY_SERVICE, keyringUnified ? AGY_UNIFIED_ACCOUNT : AGY_ACCOUNT);
       if (raw) return raw;
     } catch {
       // Keyring unavailable; fallback to file
     }
   }
-  const tokenPath = liveTokenFilePath();
+  const fileUnified = (!forced && keyringUnified) || (unifiedLoginOn() && existsSync(fileMarkerPath()));
+  const tokenPath = liveTokenFilePath(fileUnified);
   if (existsSync(tokenPath)) {
     try {
       return readFileSync(tokenPath, 'utf8');
@@ -117,48 +163,63 @@ export function readLiveRaw(): string | null {
 }
 
 /**
- * Install a credential in agy's live slot. When the keyring holds it (and agy is not
- * forced to file storage) no plaintext copy stays on disk: agy reads the keyring
- * first, and a token file left by an older agyp is removed. The file is written only
- * as the fallback agy itself uses. Callers verify with readLiveRaw().
+ * Install a credential in the slot it belongs to and point agy's marker at that slot; the
+ * other slot is left as it is. When the keyring holds the credential (and agy is not forced
+ * to file storage) no plaintext copy stays on disk: agy reads the keyring first, and a token
+ * file left by an older agyp is removed. The file is written only as the fallback agy itself
+ * uses. Callers verify with readLiveRaw().
  */
 export function writeLive(raw: string): void {
-  parseBlob(raw); // refuse to install anything agy could not read back
+  const unified = parseBlob(raw).unified === true; // also refuses anything agy could not read back
+  if (unified && !unifiedLoginOn()) {
+    throw new CredentialError(
+      "this account uses agy's unified Google sign-in, which AGY_UNIFIED_LOGIN turns off in this shell, so agy would ignore it. " +
+        'Turn it on again, then retry: unset AGY_UNIFIED_LOGIN',
+    );
+  }
+  const forced = forceFileStorage();
   let inKeyring = false;
   try {
-    keyring.set(AGY_SERVICE, AGY_ACCOUNT, raw);
+    keyring.set(AGY_SERVICE, unified ? AGY_UNIFIED_ACCOUNT : AGY_ACCOUNT, raw);
     inKeyring = true;
   } catch {
     // Keyring unavailable; the file fallback is written below
   }
-  const tokenPath = liveTokenFilePath();
-  if (inKeyring && !forceFileStorage()) {
-    try {
-      rmSync(tokenPath, { force: true });
-    } catch {
-      // A stale copy we cannot remove; doctor reports it
-    }
+  // The marker moves only after the credential is in place, so an interruption never selects an empty slot.
+  if (inKeyring && !forced) {
+    setMarker(keyringMarkerPath(), unified);
+    removeTokenFiles();
     return;
   }
   try {
-    writeFileAtomic(tokenPath, raw);
+    writeFileAtomic(liveTokenFilePath(unified), raw);
   } catch {
     // Best-effort file fallback
   }
+  setMarker(fileMarkerPath(), unified);
+  if (inKeyring || !forced) setMarker(keyringMarkerPath(), unified);
 }
 
+/** Sign agy out: both slots and both markers, because a credential left in either could sign it in again. */
 export function clearLive(): void {
-  try {
-    keyring.del(AGY_SERVICE, AGY_ACCOUNT);
-  } catch {
-    // Ignore keyring failure
-  }
-  const tokenPath = liveTokenFilePath();
-  if (existsSync(tokenPath)) {
+  for (const account of [AGY_ACCOUNT, AGY_UNIFIED_ACCOUNT]) {
     try {
-      rmSync(tokenPath, { force: true });
+      keyring.del(AGY_SERVICE, account);
     } catch {
-      // Ignore removal failure
+      // Ignore keyring failure
+    }
+  }
+  removeTokenFiles();
+  setMarker(keyringMarkerPath(), false);
+}
+
+/** Remove agy's fallback token files and their marker. */
+function removeTokenFiles(): void {
+  for (const path of [liveTokenFilePath(), liveTokenFilePath(true), fileMarkerPath()]) {
+    try {
+      rmSync(path, { force: true });
+    } catch {
+      // A stale copy we cannot remove; doctor reports it
     }
   }
 }
